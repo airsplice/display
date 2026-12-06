@@ -2,9 +2,10 @@
 
 Shows video sources full screen on the monitors you choose: OMT senders on
 the network, and Syphon (macOS) or Spout (Windows) apps on the same
-computer, such as [airsplice-player](../airsplice-player)'s sharing
-outputs. Each monitor shows its own source, and one source's sound can play
-on an audio device. Built on GPUI with a Zed-style UI, like the player, for
+computer, such as
+[airsplice-player](https://github.com/airsplice/player)'s sharing outputs.
+Each monitor shows its own source, and one source's sound can play on an
+audio device. Built on GPUI with a Zed-style UI, like the player, for
 macOS, Linux (including the Raspberry Pi 5) and Windows.
 
 ```sh

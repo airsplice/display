@@ -2,8 +2,8 @@
 
 See [architecture.md](architecture.md) for how the code is laid out.
 
-airsplice-player must be checked out beside this repository: the protocol
-crates are used from it by path.
+The player repository must be checked out beside this one, as `player`:
+the protocol crates are used from it by path.
 
 ## Commands
 
@@ -17,10 +17,10 @@ repositories mounted side by side:
 
 ```sh
 cd ..   # the folder holding both repositories
-docker run --rm -v "$PWD/airsplice-player:/work/airsplice-player" \
-  -v "$PWD/airsplice-display:/work/airsplice-display" \
+docker run --rm -v "$PWD/player:/work/player" \
+  -v "$PWD/display:/work/display" \
   -v airsplice-display-linux-target:/target -e CARGO_TARGET_DIR=/target \
-  -e CARGO_PROFILE_DEV_DEBUG=0 -w /work/airsplice-display \
+  -e CARGO_PROFILE_DEV_DEBUG=0 -w /work/display \
   airsplice-player-linux sh -c "cargo clippy --all-targets -- -D warnings && cargo test"
 ```
 
@@ -28,7 +28,7 @@ docker run --rm -v "$PWD/airsplice-player:/work/airsplice-player" \
 
 `xattr`, which GPUI pulls in, no longer builds on Linux with current libc;
 `[patch.crates-io]` uses airsplice-player's patched copy
-(`../airsplice-player/vendor/xattr`).
+(`../player/vendor/xattr`).
 
 ## Gates before a push
 

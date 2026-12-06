@@ -20,12 +20,12 @@ image = { version = "0.25.1", default-features = false }
 cpal = "0.18.2"
 # The protocols live in airsplice-player, checked out beside this
 # repository, shared by both apps.
-airsplice-omt = { path = "../airsplice-player/crates/omt" }
+airsplice-omt = { path = "../player/crates/omt" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-airsplice-syphon = { path = "../airsplice-player/crates/syphon" }
+airsplice-syphon = { path = "../player/crates/syphon" }
 # The output windows' native window, to place them over the menu bar.
 objc2 = "0.6"
 objc2-core-foundation = "0.3.2"
@@ -33,7 +33,7 @@ raw-window-handle = "0.6"
 
 
 [target.'cfg(target_os = "windows")'.dependencies]
-airsplice-spout = { path = "../airsplice-player/crates/spout" }
+airsplice-spout = { path = "../player/crates/spout" }
 
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }
@@ -47,5 +47,5 @@ lto = "thin"
 
 [patch.crates-io]
 # Builds on Linux with current libc: airsplice-player's patched copy; see
-# ../airsplice-player/vendor/xattr/PATCHED.md.
-xattr = { path = "../airsplice-player/vendor/xattr" }
+# ../player/vendor/xattr/PATCHED.md.
+xattr = { path = "../player/vendor/xattr" }
