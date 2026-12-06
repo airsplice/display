@@ -1,4 +1,4 @@
-//! The Zed-style user interface, in airsplice-player's design language.
+//! The user interface, in airsplice-player's design language.
 
 pub mod icons;
 pub mod output;

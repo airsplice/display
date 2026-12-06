@@ -2,7 +2,7 @@ use gpui::{App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBoun
 use airsplice_display::session::Store;
 use airsplice_display::source::Catalog;
 use airsplice_display::ui::icons::Assets;
-use airsplice_display::ui::station::{self, Quit, Station, ToggleOutputs};
+use airsplice_display::ui::station::{self, OpenShow, Quit, SaveShow, SaveShowAs, Station, ToggleOutputs};
 
 /// What people see the app called.
 const TITLE: &str = "Airsplice Display";
@@ -42,6 +42,10 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu { name: TITLE.into(), items: vec![MenuItem::action("Quit", Quit)] },
+            Menu {
+                name: "File".into(),
+                items: vec![MenuItem::action("Open…", OpenShow), MenuItem::action("Save", SaveShow), MenuItem::action("Save As…", SaveShowAs)],
+            },
             Menu { name: "View".into(), items: vec![MenuItem::action("Outputs On or Off", ToggleOutputs)] },
         ]);
         let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
@@ -51,7 +55,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some(TITLE.into()),
                     // macOS draws the traffic lights over our own title bar,
-                    // like Zed. Elsewhere the system title bar is kept.
+                    // Elsewhere the system title bar is kept.
                     appears_transparent: cfg!(target_os = "macos"),
                     traffic_light_position: Some(point(px(12.), px(12.))),
                 }),

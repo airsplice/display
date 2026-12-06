@@ -95,3 +95,38 @@ fn a_source_not_found_keeps_its_route(cx: &mut TestAppContext) {
     click(vcx, "display 0");
     assert!(vcx.debug_bounds("route-menu").is_some());
 }
+
+#[gpui::test]
+fn a_show_file_routes_the_monitors_and_saves_beside_other_tools(cx: &mut TestAppContext) {
+    cx.update(station::bind_keys);
+    let dir = std::env::temp_dir().join(format!("airsplice-display-showfile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Gig.airsplice");
+    // A whole show: another tool's section, and this one's, written on
+    // another computer (its monitor's id is not this one's).
+    std::fs::write(&path, "version: 1\ngraphics:\n  version: 1\n  width: 1920\ndisplay:\n  version: 1\n  outputs_on: false\n  sound: omt:HOST (Show)\n  monitors:\n  - display: Main display\n    id: SOMEWHERE-ELSE\n    source: omt:HOST (Show)\n  - display: Display 9\n    id: NOT-HERE\n    source: omt:HOST (Other)\n").unwrap();
+    let catalog = Catalog::Fixed(Vec::new(), open);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Store::new(dir.join("session.json"))), window, cx));
+    vcx.run_until_parked();
+    view.update_in(vcx, |s, window, cx| s.open_show_at(&path, window, cx));
+    vcx.run_until_parked();
+    let main = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
+    let (routes, sound, on, notice) = view.read_with(vcx, |s, _| (s.routes.clone(), s.sound_source.clone(), s.outputs_on, s.notice.clone()));
+    assert_eq!(routes.get(&main).map(|s| s.0.as_str()), Some("omt:HOST (Show)"), "found by how it is listed");
+    assert_eq!((sound.map(|s| s.0), on), (Some("omt:HOST (Show)".into()), false));
+    assert_eq!(notice.as_deref(), Some("1 monitor in the show is not connected"));
+    assert!(vcx.debug_bounds("show-name").is_some(), "the show's name in the title bar");
+    assert!(!view.update_in(vcx, |s, window, cx| s.edited(window, cx)), "as opened");
+    // A change, then Save.
+    view.update_in(vcx, |s, _, cx| s.set_route(&main, Some(SourceId::new(Kind::Omt, "HOST (Graphics)")), cx));
+    assert!(view.update_in(vcx, |s, window, cx| s.edited(window, cx)));
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+    vcx.run_until_parked();
+    assert!(!view.update_in(vcx, |s, window, cx| s.edited(window, cx)), "saved");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("graphics:\n  version: 1\n  width: 1920\n"), "the other tool's section stays:\n{text}");
+    assert!(text.contains(&format!("  - display: Main display\n    id: {main}\n    source: omt:HOST (Graphics)\n")), "this computer's monitor, as listed and by id:\n{text}");
+    assert!(text.contains("  - display: Display 9\n    id: NOT-HERE\n    source: omt:HOST (Other)\n"), "a monitor not connected here is kept:\n{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}

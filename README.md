@@ -5,7 +5,7 @@ the network, and Syphon (macOS) or Spout (Windows) apps on the same
 computer, such as
 [airsplice-player](https://github.com/airsplice/player)'s sharing outputs.
 Each monitor shows its own source, and one source's sound can play on an
-audio device. Built on GPUI with a Zed-style UI, like the player, for
+audio device. Built on GPUI with a dark, GPU-rendered UI, like the player, for
 macOS, Linux (including the Raspberry Pi 5) and Windows.
 
 ```sh
@@ -42,6 +42,31 @@ network, and never more than a quarter of a second behind.
 
 What you choose is kept between launches in `airsplice-display/session.json`
 in the platform's config folder.
+
+## Show files
+
+File > Save (Cmd-S, or Ctrl-S) writes which source each monitor shows,
+the sound source and the outputs' switch to an `.airsplice` file, under
+`display`; Open (Cmd-O) puts them back, and Save As picks a new file. The
+show's name follows the app's in the title bar, with Edited after it while
+there are changes not yet saved.
+
+A monitor is saved as it is listed ("Main display", "Display 2") and by
+its id on this computer. Opened, it is found by its id, else by how it is
+listed, so a show moves to another computer with its monitors in the same
+order; monitors in the show that are not connected are kept in the file,
+and the status bar says how many. The audio device is this computer's and
+is not in the show.
+
+**One file for the whole show.** Every Airsplice tool reads and writes
+`.airsplice` files: the player's playlist under `player`, the graphics
+project under `graphics`, the lighting show under `lighting` and these
+monitors under `display`. Each tool opens its own section and keeps the
+others (and any key it does not know) when it saves, so one file carries
+the whole show and can be opened in every tool. The file and each section
+have a `version`; a section from a newer version is refused rather than
+misread, and a file without monitors in it is not opened. The format is
+described in [docs/file-format.md](docs/file-format.md).
 
 ## Known limitations
 

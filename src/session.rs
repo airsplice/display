@@ -16,11 +16,13 @@ pub struct Session {
     /// Stable id of the audio device; `None` for the system default.
     pub audio_device: Option<String>,
     pub outputs_on: bool,
+    /// The show file last opened or saved.
+    pub file: Option<PathBuf>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { routes: BTreeMap::new(), sound: None, audio_device: None, outputs_on: true }
+        Session { routes: BTreeMap::new(), sound: None, audio_device: None, outputs_on: true, file: None }
     }
 }
 

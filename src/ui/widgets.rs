@@ -1,4 +1,4 @@
-//! Small components in airsplice-player's Zed style.
+//! Small components in airsplice-player's style.
 
 use std::cell::Cell;
 use std::rc::Rc;

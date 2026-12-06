@@ -6,20 +6,23 @@
 //! again, opens a feed for each source in use (and closes the rest), turns
 //! each feed's newest picture into an image once, opens and closes output
 //! windows so every connected display with a source has one, and plays the
-//! chosen source's sound.
+//! chosen source's sound. A show file (the `display` section of an
+//! `.airsplice` file) is opened into and saved from the same state.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, FocusHandle, KeyBinding, RenderImage, Task, Window, WindowHandle, actions};
+use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, RenderImage, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
 use crate::session::{Session, Store};
+use crate::show::Show;
 use crate::sound::{self, Sound};
 use crate::source::{Catalog, Feed, Kind, Listing, SourceId};
 
-actions!(airsplice_display, [ToggleOutputs, Quit, CloseMenu]);
+actions!(airsplice_display, [ToggleOutputs, Quit, CloseMenu, OpenShow, SaveShow, SaveShowAs]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -27,6 +30,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f", ToggleOutputs, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("escape", CloseMenu, None),
+        KeyBinding::new("cmd-o", OpenShow, None),
+        KeyBinding::new("ctrl-o", OpenShow, None),
+        KeyBinding::new("cmd-s", SaveShow, None),
+        KeyBinding::new("ctrl-s", SaveShow, None),
+        KeyBinding::new("cmd-shift-s", SaveShowAs, None),
+        KeyBinding::new("ctrl-shift-s", SaveShowAs, None),
     ]);
 }
 
@@ -83,6 +92,12 @@ pub struct Station {
     pub(crate) menu: Option<Menu>,
     store: Option<Store>,
     saved: Session,
+    /// The show file open, and the show as it was last opened or saved
+    /// (what Edited compares with, and keys this version does not know).
+    pub(crate) file: Option<PathBuf>,
+    pub(crate) kept: Option<Show>,
+    /// The last thing opening or saving a show had to say.
+    pub(crate) notice: Option<String>,
     listed: Instant,
     pub(crate) focus: FocusHandle,
     _ticker: Task<()>,
@@ -118,6 +133,9 @@ impl Station {
             play_sound: false,
             menu: None,
             store,
+            kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
+            file: session.file.clone(),
+            notice: None,
             saved: session,
             // Long ago, so the first tick looks at once.
             listed: Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now),
@@ -138,7 +156,95 @@ impl Station {
             sound: self.sound_source.as_ref().map(|s| s.0.clone()),
             audio_device: self.audio_device.clone(),
             outputs_on: self.outputs_on,
+            file: self.file.clone(),
         }
+    }
+
+    /// The connected displays as a show lists them: id and label.
+    fn connected(&self, window: &Window, cx: &App) -> Vec<(String, String)> {
+        self.screens(window, cx).into_iter().map(|s| (s.uuid, s.label)).collect()
+    }
+
+    /// The routing, sound and switch as a show.
+    pub fn show(&self, window: &Window, cx: &App) -> Show {
+        let routes = self.routes.iter().map(|(d, s)| (d.clone(), s.0.clone())).collect();
+        Show::of(&routes, &self.connected(window, cx), self.sound_source.as_ref().map(|s| s.0.clone()), self.outputs_on, self.kept.as_ref())
+    }
+
+    /// Changed since the show file was opened or saved.
+    pub fn edited(&self, window: &Window, cx: &App) -> bool {
+        self.file.is_some() && self.kept.as_ref() != Some(&self.show(window, cx))
+    }
+
+    /// Open the show at `path`: its monitors' sources, sound and switch.
+    pub fn open_show_at(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let show = match Show::load(path) {
+            Ok(show) => show,
+            Err(e) => {
+                self.notice = Some(format!("Not opened: {e:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        let (routes, missing) = show.routes(&self.connected(window, cx));
+        self.routes = routes.into_iter().map(|(d, s)| (d, SourceId(s))).collect();
+        self.sound_source = show.sound.clone().map(SourceId);
+        self.outputs_on = show.outputs_on;
+        self.notice = match missing {
+            0 => None,
+            1 => Some("1 monitor in the show is not connected".into()),
+            n => Some(format!("{n} monitors in the show are not connected")),
+        };
+        self.file = Some(path.to_path_buf());
+        self.kept = Some(show);
+        // As this computer would save it: what Edited compares with.
+        self.kept = Some(self.show(window, cx));
+        self.save();
+        cx.notify();
+    }
+
+    /// Save the show to `path`, and keep it as the show file.
+    pub fn save_show_to(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let path = crate::show::with_extension(path);
+        let show = self.show(window, cx);
+        match show.save(&path) {
+            Ok(()) => {
+                self.file = Some(path);
+                self.kept = Some(show);
+                self.notice = None;
+                self.save();
+            }
+            Err(e) => self.notice = Some(format!("Not saved: {e:#}")),
+        }
+        cx.notify();
+    }
+
+    pub fn open_show(&mut self, _: &OpenShow, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.open_show_at(&path, window, cx));
+        })
+        .detach();
+    }
+
+    pub fn save_show(&mut self, _: &SaveShow, window: &mut Window, cx: &mut Context<Self>) {
+        match self.file.clone() {
+            Some(path) => self.save_show_to(&path, window, cx),
+            None => self.save_show_as(&SaveShowAs, window, cx),
+        }
+    }
+
+    pub fn save_show_as(&mut self, _: &SaveShowAs, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.file.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(dirs::document_dir).unwrap_or_default();
+        let name = self.file.as_deref().and_then(Path::file_name).map_or("Show.airsplice".into(), |n| n.to_string_lossy().into_owned());
+        let rx = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.save_show_to(&path, window, cx));
+        })
+        .detach();
     }
 
     fn save(&mut self) {

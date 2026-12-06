@@ -137,7 +137,8 @@ impl Station {
             .collect()
     }
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title_bar(&self, edited: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = self.file.as_deref().and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().into_owned());
         let on = self.outputs_on;
         div()
             .h(px(36.))
@@ -151,7 +152,20 @@ impl Station {
             .bg(Theme::title_bar_bg())
             .border_b_1()
             .border_color(Theme::border())
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child("Airsplice Display"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .text_sm()
+                    .child(div().debug_selector(|| "title-bar-name".into()).flex_none().font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child("Airsplice Display"))
+                    .when_some(name, |el, name| {
+                        el.child(icon(Icon::ChevronRight, px(12.), Theme::text_placeholder()))
+                            .child(div().debug_selector(|| "show-name".into()).text_color(Theme::text_muted()).overflow_hidden().whitespace_nowrap().child(name))
+                    })
+                    .when(edited, |el| el.child(div().debug_selector(|| "show-edited".into()).text_xs().text_color(Theme::text_placeholder()).child("Edited"))),
+            )
             .child(
                 div()
                     .flex()
@@ -224,6 +238,7 @@ impl Station {
                     .children(device_menu),
             )
             .children(self.sound_error.clone().map(|e| div().text_color(Theme::warning()).child(e)))
+            .children(self.notice.clone().map(|n| div().debug_selector(|| "show-notice".into()).text_color(Theme::warning()).child(n)))
             .into_any_element()
     }
 }
@@ -231,17 +246,21 @@ impl Station {
 impl Render for Station {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screens = self.screens(window, cx);
+        let edited = self.edited(window, cx);
         div()
             .key_context("Station")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_outputs))
             .on_action(cx.listener(Self::close_menu))
+            .on_action(cx.listener(Self::open_show))
+            .on_action(cx.listener(Self::save_show))
+            .on_action(cx.listener(Self::save_show_as))
             .size_full()
             .flex()
             .flex_col()
             .bg(Theme::editor_bg())
             .text_color(Theme::text())
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(edited, cx))
             .child(div().flex_1().min_h_0().flex().child(self.render_sources(cx)).child(self.render_displays(&screens, cx)))
             .child(self.render_status_bar(cx))
     }

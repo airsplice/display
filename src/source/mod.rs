@@ -246,7 +246,7 @@ mod tests {
         let id = SourceId::new(Kind::Omt, "MAC (Airsplice Player)");
         assert_eq!(id.0, "omt:MAC (Airsplice Player)");
         assert_eq!((id.kind(), id.name()), (Some(Kind::Omt), "MAC (Airsplice Player)"));
-        assert_eq!(SourceId("syphon:OBS - Main: Out".into()).name(), "OBS - Main: Out", "colons in names are kept");
+        assert_eq!(SourceId("syphon:Mixer - Main: Out".into()).name(), "Mixer - Main: Out", "colons in names are kept");
         assert_eq!(SourceId("ndi:x".into()).kind(), None);
     }
 
@@ -254,8 +254,8 @@ mod tests {
     fn sources_that_describe_themselves_alike_are_numbered() {
         let e = |l: &str, k: &str| (l.to_string(), k.to_string());
         assert_eq!(
-            number_alike(vec![e("Resolume", "a"), e("Resolume", "b"), e("OBS", "c"), e("Resolume", "d")]),
-            vec![e("Resolume", "a"), e("Resolume 2", "b"), e("OBS", "c"), e("Resolume 3", "d")]
+            number_alike(vec![e("Visuals", "a"), e("Visuals", "b"), e("Mixer", "c"), e("Visuals", "d")]),
+            vec![e("Visuals", "a"), e("Visuals 2", "b"), e("Mixer", "c"), e("Visuals 3", "d")]
         );
     }
 

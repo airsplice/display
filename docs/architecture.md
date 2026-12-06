@@ -12,6 +12,7 @@ receivers are one implementation.
 | source | `src/source/` | The catalog of sources found, and feeds receiving them. Knows nothing of windows. |
 | sound | `src/sound.rs` | One source's sound on an audio device: a short queue, resampled to the device. |
 | session | `src/session.rs` | What is kept between launches. |
+| show | `src/show.rs` | The `display` section of `.airsplice` show files, and finding a show's monitors among those connected. |
 | ui | `src/ui/` | The controls window, the output windows, theme, icons and widgets. |
 
 `source` and `sound` never depend on `ui`.

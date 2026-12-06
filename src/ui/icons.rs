@@ -10,6 +10,7 @@ use gpui::{AssetSource, SharedString};
 pub enum Icon {
     Display,
     ChevronDown,
+    ChevronRight,
     Check,
     Warning,
     Speaker,
@@ -28,6 +29,7 @@ impl Icon {
         match self {
             Icon::Display => "display",
             Icon::ChevronDown => "chevron-down",
+            Icon::ChevronRight => "chevron-right",
             Icon::Check => "check",
             Icon::Warning => "warning",
             Icon::Speaker => "speaker",
@@ -42,6 +44,7 @@ impl Icon {
         match self {
             Icon::Display => r##"<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>"##,
             Icon::ChevronDown => r##"<path d="M6 9l6 6 6-6"/>"##,
+            Icon::ChevronRight => r##"<path d="M9 6l6 6-6 6"/>"##,
             Icon::Check => r##"<path d="M5 12.5l4.5 4.5L19 7"/>"##,
             Icon::Warning => r##"<path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.5h.01"/>"##,
             Icon::Speaker => r##"<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>"##,
@@ -53,7 +56,7 @@ impl Icon {
         }
     }
 
-    const ALL: [Icon; 9] = [Icon::Display, Icon::ChevronDown, Icon::Check, Icon::Warning, Icon::Speaker, Icon::Remote, Icon::Plus, Icon::Close, Icon::Settings];
+    const ALL: [Icon; 10] = [Icon::Display, Icon::ChevronDown, Icon::ChevronRight, Icon::Check, Icon::Warning, Icon::Speaker, Icon::Remote, Icon::Plus, Icon::Close, Icon::Settings];
 }
 
 pub struct Assets;
