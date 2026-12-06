@@ -151,7 +151,7 @@ impl Station {
             .bg(Theme::title_bar_bg())
             .border_b_1()
             .border_color(Theme::border())
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child("airsplice-display"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child("Airsplice Display"))
             .child(
                 div()
                     .flex()

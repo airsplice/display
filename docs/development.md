@@ -30,6 +30,21 @@ docker run --rm -v "$PWD/player:/work/player" \
 `[patch.crates-io]` uses airsplice-player's patched copy
 (`../player/vendor/xattr`).
 
+## Icons and packages
+
+The icon is `assets/icon.svg`. `cargo xtask icons` draws the two icons the
+build uses from it, committed beside it: `icon.png`, the Dock icon when
+run with `cargo run` on macOS, and `icon.ico`, which `build.rs` embeds in
+the Windows exe with the title. Rerun it after changing the SVG.
+
+On macOS `cargo run` goes through `xtask/macos-run.sh` (the runner in
+`.cargo/config.toml`), which starts the app from a bare bundle beside the
+binary so the menu bar and Dock say "Airsplice Display".
+`cargo xtask bundle` builds a release and packages it in `target/bundle`:
+`Airsplice Display.app` on macOS (signed for this Mac only), and on Linux a `bin`
+and `share` tree with the desktop entry and icons, to copy into `~/.local`
+or `/usr/local`.
+
 ## Gates before a push
 
 All of these pass on the tree being pushed, run after the last edit:

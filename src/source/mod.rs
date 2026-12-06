@@ -243,9 +243,9 @@ mod tests {
 
     #[test]
     fn ids_keep_the_kind_and_name() {
-        let id = SourceId::new(Kind::Omt, "MAC (AirSplice Player)");
-        assert_eq!(id.0, "omt:MAC (AirSplice Player)");
-        assert_eq!((id.kind(), id.name()), (Some(Kind::Omt), "MAC (AirSplice Player)"));
+        let id = SourceId::new(Kind::Omt, "MAC (Airsplice Player)");
+        assert_eq!(id.0, "omt:MAC (Airsplice Player)");
+        assert_eq!((id.kind(), id.name()), (Some(Kind::Omt), "MAC (Airsplice Player)"));
         assert_eq!(SourceId("syphon:OBS - Main: Out".into()).name(), "OBS - Main: Out", "colons in names are kept");
         assert_eq!(SourceId("ndi:x".into()).kind(), None);
     }

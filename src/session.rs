@@ -24,6 +24,24 @@ impl Default for Session {
     }
 }
 
+impl Session {
+    /// Sources saved by their names before the player and graphics
+    /// spelled themselves "Airsplice": they still show where they did.
+    fn upgrade(&mut self) {
+        fn respell(id: &mut String) {
+            for (old, new) in [("AirSplice Player", "Airsplice Player"), ("AirSplice Graphics", "Airsplice Graphics")] {
+                if id.contains(old) {
+                    *id = id.replace(old, new);
+                }
+            }
+        }
+        self.routes.values_mut().for_each(respell);
+        if let Some(sound) = &mut self.sound {
+            respell(sound);
+        }
+    }
+}
+
 /// Where the session is kept.
 pub struct Store(PathBuf);
 
@@ -44,7 +62,9 @@ impl Store {
     /// The saved session, or the default if there is none (or it cannot be
     /// read).
     pub fn load(&self) -> Session {
-        std::fs::read(&self.0).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut s: Session = std::fs::read(&self.0).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        s.upgrade();
+        s
     }
 
     /// Save, through a temporary file, so a crash never leaves half a file.
@@ -74,6 +94,21 @@ mod tests {
         store.save(&s).unwrap();
         assert_eq!(store.load(), s);
         assert!(!store.path().with_extension("json.tmp").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sources_saved_under_the_old_spelling_are_found_under_the_new() {
+        let dir = std::env::temp_dir().join(format!("airsplice-display-respell-{}", std::process::id()));
+        let store = Store::new(dir.join("session.json"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = r#"{"routes":{"d1":"omt:MAC (AirSplice Player)","d2":"syphon:AirSplice Graphics","d3":"omt:MAC (Show)"},"sound":"syphon:AirSplice Player","outputs_on":true}"#;
+        std::fs::write(store.path(), old).unwrap();
+        let s = store.load();
+        assert_eq!(s.routes["d1"], "omt:MAC (Airsplice Player)");
+        assert_eq!(s.routes["d2"], "syphon:Airsplice Graphics");
+        assert_eq!(s.routes["d3"], "omt:MAC (Show)");
+        assert_eq!(s.sound.as_deref(), Some("syphon:Airsplice Player"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

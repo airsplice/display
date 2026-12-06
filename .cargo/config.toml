@@ -1,0 +1,7 @@
+[alias]
+# Packaging tasks that need more than cargo: see xtask/src/main.rs.
+xtask = "run --quiet --package xtask --"
+
+[target.'cfg(target_os = "macos")']
+# `cargo run` names the app in the menu bar and Dock: see the script.
+runner = "xtask/macos-run.sh"
