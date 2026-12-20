@@ -133,6 +133,9 @@ impl Show {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
+        // Held from the read to the write: another tool saving at the same
+        // moment waits, and then reads what this one wrote.
+        let _lock = airsplice_file::Lock::take(path).with_context(|| name.clone())?;
         let mut doc = match airsplice_file::Document::read(path) {
             Ok(doc) => doc,
             Err(airsplice_file::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => airsplice_file::Document::default(),
