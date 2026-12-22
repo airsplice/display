@@ -98,7 +98,7 @@ impl OutputView {
 
 impl Render for OutputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let picture = self.station.upgrade().and_then(|s| s.read(cx).image_for(&self.uuid));
+        let picture = self.station.upgrade().and_then(|s| s.read(cx).newest_for(&self.uuid));
         if let Some(old) = self.shown.take()
             && !picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &old))
         {

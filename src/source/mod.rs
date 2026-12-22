@@ -16,6 +16,7 @@ mod syphon;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use gpui::RenderImage;
 use serde::{Deserialize, Serialize};
 
 use crate::sound;
@@ -73,13 +74,15 @@ impl Kind {
     }
 }
 
-/// A picture as received: BGRA, rows packed, and its number (one more for
-/// each new picture).
+/// A picture as received, already in the form GPUI draws (BGRA, rows
+/// packed, in an image that owns the receiver's buffer: nothing is copied
+/// to make it), and its number (one more for each new picture). Cloning
+/// shares the image.
 #[derive(Clone)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    pub bgra: Arc<Vec<u8>>,
+    pub image: Arc<RenderImage>,
     pub seq: u64,
 }
 
@@ -94,9 +97,14 @@ pub struct Shared {
 impl Shared {
     /// A new picture has arrived.
     pub fn picture(&self, width: u32, height: u32, bgra: Vec<u8>) {
+        // On the receiving thread: the buffer is moved into the image, and
+        // the UI thread only ever swaps an `Arc`. GPUI treats the buffer as
+        // BGRA, whatever the type's name.
+        let Some(buffer) = image::RgbaImage::from_raw(width, height, bgra) else { return };
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
         let mut latest = self.latest.lock().unwrap();
         let seq = latest.as_ref().map_or(1, |f| f.seq + 1);
-        *latest = Some(Frame { width, height, bgra: Arc::new(bgra), seq });
+        *latest = Some(Frame { width, height, image, seq });
         self.connected.store(true, Ordering::Relaxed);
     }
 
@@ -112,17 +120,28 @@ impl Shared {
     }
 }
 
-/// Receiving one source. Dropping it stops the receiver.
+/// Receiving one source. Dropping it stops the receiver, which waits for
+/// the receiver's threads (one may be inside a 2 s connect), so the wait is
+/// done on a thread of its own: dropping a feed never blocks the caller.
 pub struct Feed {
     shared: Arc<Shared>,
-    _receiver: Box<dyn Send>,
+    receiver: Option<Box<dyn Send>>,
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        if let Some(receiver) = self.receiver.take() {
+            // If no thread can be had, the receiver is dropped here instead.
+            let _ = std::thread::Builder::new().name("feed-close".into()).spawn(move || drop(receiver));
+        }
+    }
 }
 
 impl Feed {
     /// A feed whose pictures come from `shared` (the receiver holds
     /// `receiver` alive).
     pub fn new(shared: Arc<Shared>, receiver: Box<dyn Send>) -> Feed {
-        Feed { shared, _receiver: receiver }
+        Feed { shared, receiver: Some(receiver) }
     }
 
     /// The newest picture, if any has arrived.
@@ -269,5 +288,44 @@ mod tests {
         let f = feed.latest().unwrap();
         assert_eq!((f.width, f.height, f.seq), (4, 2, 2));
         assert!(feed.connected());
+    }
+
+    #[test]
+    fn closing_a_feed_whose_receiver_is_stuck_does_not_block() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+        // A receiver whose drop waits, as a join on a thread inside a connect does.
+        struct Stuck(std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>);
+        impl Drop for Stuck {
+            fn drop(&mut self) {
+                let _ = self.0.recv();
+                let _ = self.1.send(());
+            }
+        }
+        let (release, held) = channel();
+        let (done, finished) = channel();
+        let feed = Feed::new(Arc::new(Shared::default()), Box::new(Stuck(held, done)));
+        let at = Instant::now();
+        drop(feed);
+        assert!(at.elapsed() < Duration::from_millis(500), "dropping returned at once");
+        assert!(finished.try_recv().is_err(), "the receiver is still stopping");
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(5)).expect("the receiver was dropped in the end");
+    }
+
+    #[test]
+    fn a_picture_is_made_into_an_image_without_copying_its_pixels() {
+        let shared = Arc::new(Shared::default());
+        let feed = Feed::new(shared.clone(), Box::new(()));
+        let pixels = vec![7u8; 64 * 36 * 4];
+        let at = pixels.as_ptr();
+        shared.picture(64, 36, pixels);
+        let f = feed.latest().unwrap();
+        assert_eq!(f.image.as_bytes(0).unwrap().as_ptr(), at, "the image owns the receiver's buffer");
+        // Asking again hands out the same image, not a new one.
+        assert!(Arc::ptr_eq(&f.image, &feed.latest().unwrap().image));
+        // A buffer of the wrong size is not a picture.
+        shared.picture(64, 36, vec![0; 10]);
+        assert_eq!(feed.latest().unwrap().seq, 1);
     }
 }

@@ -43,6 +43,10 @@ pub fn bind_keys(cx: &mut App) {
 /// How often the sources and displays are looked at again.
 const LIST_EVERY: Duration = Duration::from_millis(750);
 
+/// How often the controls' small previews take a new picture. The output
+/// windows show every picture; a thumbnail need not.
+const PREVIEW_EVERY: Duration = Duration::from_millis(100);
+
 /// A connected display.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
@@ -76,8 +80,12 @@ pub struct Station {
     pub(crate) catalog: Catalog,
     pub(crate) listings: Vec<Listing>,
     pub(crate) feeds: HashMap<SourceId, Feed>,
-    /// Each source's newest picture as an image, and its number.
-    pub(crate) images: HashMap<SourceId, (u64, Arc<RenderImage>)>,
+    /// The controls' preview of each source: its picture as of a moment
+    /// ago (at most `PREVIEW_EVERY` old), its number and when it was taken.
+    /// The output windows do not use these: they take the newest picture.
+    pub(crate) images: HashMap<SourceId, (u64, Arc<RenderImage>, Instant)>,
+    /// Previews no longer kept, for the controls' window to free.
+    stale: Vec<Arc<RenderImage>>,
     /// Display to source.
     pub(crate) routes: BTreeMap<String, SourceId>,
     pub(crate) outputs_on: bool,
@@ -130,6 +138,7 @@ impl Station {
             listings: Vec::new(),
             feeds: HashMap::new(),
             images: HashMap::new(),
+            stale: Vec::new(),
             routes: session.routes.iter().map(|(d, s)| (d.clone(), SourceId(s.clone()))).collect(),
             outputs_on: session.outputs_on,
             outputs: Vec::new(),
@@ -351,7 +360,13 @@ impl Station {
 
     /// The picture display `uuid` shows now.
     pub fn image_for(&self, uuid: &str) -> Option<Arc<RenderImage>> {
-        self.images.get(self.routes.get(uuid)?).map(|(_, i)| i.clone())
+        self.images.get(self.routes.get(uuid)?).map(|(_, i, _)| i.clone())
+    }
+
+    /// The newest picture of the source display `uuid` shows, as the feed
+    /// has it now. Only an `Arc` is cloned.
+    pub fn newest_for(&self, uuid: &str) -> Option<Arc<RenderImage>> {
+        self.feeds.get(self.routes.get(uuid)?)?.latest().map(|f| f.image)
     }
 
     /// Show `source` on display `uuid` (or nothing). Remembered.
@@ -428,7 +443,10 @@ impl Station {
     fn sync_feeds(&mut self) {
         let want = self.in_use();
         self.feeds.retain(|id, _| want.contains(id));
-        self.images.retain(|id, _| want.contains(id));
+        let gone: Vec<SourceId> = self.images.keys().filter(|id| !want.contains(id)).cloned().collect();
+        for id in gone {
+            self.stale.extend(self.images.remove(&id).map(|(_, image, _)| image));
+        }
         for id in want {
             if self.feeds.contains_key(&id) || !self.is_listed(&id) {
                 continue;
@@ -500,22 +518,25 @@ impl Station {
         }
     }
 
-    /// Turn each feed's newest picture into an image, once. Whether any
-    /// changed.
+    /// Take each feed's newest picture for the controls' previews, a source
+    /// at most every `PREVIEW_EVERY` (its first at once). The picture is
+    /// already an image: only an `Arc` is swapped. Whether any changed.
     fn take_pictures(&mut self, window: &mut Window) -> bool {
         let mut changed = false;
         for (id, feed) in &self.feeds {
             let Some(frame) = feed.latest() else { continue };
-            if self.images.get(id).is_some_and(|(seq, _)| *seq == frame.seq) {
+            if let Some((seq, _, at)) = self.images.get(id)
+                && (*seq == frame.seq || at.elapsed() < PREVIEW_EVERY)
+            {
                 continue;
             }
-            let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, (*frame.bgra).clone()) else { continue };
-            // GPUI treats the buffer as BGRA, whatever the type's name.
-            let img = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-            if let Some((_, old)) = self.images.insert(id.clone(), (frame.seq, img)) {
+            if let Some((_, old, _)) = self.images.insert(id.clone(), (frame.seq, frame.image, Instant::now())) {
                 let _ = window.drop_image(old);
             }
             changed = true;
+        }
+        for old in self.stale.drain(..) {
+            let _ = window.drop_image(old);
         }
         changed
     }
