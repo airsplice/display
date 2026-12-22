@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +83,72 @@ impl Store {
     }
 }
 
+/// Writes the session on a thread of its own, so the UI thread never waits
+/// on the disk. Sessions handed over while one is being written are
+/// folded: only the newest of them is written, and the file is always
+/// replaced whole.
+pub struct Writer {
+    tx: Option<std::sync::mpsc::Sender<Session>>,
+    /// Handed over and not yet written.
+    pending: Arc<AtomicUsize>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    pub fn start(store: Store) -> Writer {
+        let (tx, rx) = std::sync::mpsc::channel::<Session>();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let count = pending.clone();
+        let thread = std::thread::Builder::new()
+            .name("session-write".into())
+            .spawn(move || {
+                while let Ok(mut now) = rx.recv() {
+                    let mut taken = 1;
+                    while let Ok(newer) = rx.try_recv() {
+                        now = newer;
+                        taken += 1;
+                    }
+                    if let Err(e) = store.save(&now) {
+                        log::warn!("saving the session: {e}");
+                    }
+                    count.fetch_sub(taken, Ordering::AcqRel);
+                }
+            })
+            .ok();
+        Writer { tx: Some(tx), pending, thread }
+    }
+
+    /// Have `session` written, soon. Returns at once.
+    pub fn write(&self, session: Session) {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        if self.tx.as_ref().is_none_or(|tx| tx.send(session).is_err()) {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// What is handed over and not yet written, for quitting to wait on.
+    pub fn pending(&self) -> Arc<AtomicUsize> {
+        self.pending.clone()
+    }
+
+    /// Wait until everything handed over is written (tests, and nothing on
+    /// the UI thread).
+    pub fn flush(&self) {
+        while self.pending.load(Ordering::Acquire) > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +180,23 @@ mod tests {
         assert_eq!(s.routes["d2"], "syphon:Airsplice Graphics");
         assert_eq!(s.routes["d3"], "omt:MAC (Show)");
         assert_eq!(s.sound.as_deref(), Some("syphon:Airsplice Player"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_writer_writes_the_newest_session_off_the_callers_thread() {
+        let dir = std::env::temp_dir().join(format!("airsplice-display-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(dir.join("nested").join("session.json"));
+        let writer = Writer::start(Store::new(store.path().to_path_buf()));
+        for n in 0..50 {
+            let mut s = Session::default();
+            s.routes.insert("display".into(), format!("omt:Source {n}"));
+            writer.write(s);
+        }
+        writer.flush();
+        assert_eq!(store.load().routes.get("display").map(String::as_str), Some("omt:Source 49"));
+        drop(writer);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

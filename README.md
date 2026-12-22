@@ -35,6 +35,13 @@ in shows its source again, and a source that goes away (a sender quitting)
 comes back by itself when it returns. The display icon in the title bar
 switches all outputs off and on (Cmd-Shift-F, or Ctrl-Shift-F).
 
+Pictures are received and decoded off the window's thread, and are not
+copied on it: each output window takes the newest picture at its display's
+refresh, so 50 and 60 pictures a second are shown at the screen's pace, and
+redraws only when the picture changed. The small previews on the cards
+update ten times a second. Closing a source, or saving what you chose, never
+holds the windows up.
+
 **Sound from**, in the status bar, plays one source's sound (OMT carries
 sound; Syphon and Spout do not) on the system default output or a chosen
 device. It plays a little behind arrival, about 60 ms, to ride out the

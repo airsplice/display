@@ -56,6 +56,7 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("route-menu").is_some(), "the menu opens");
     let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
     view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
+    view.read_with(vcx, |s, _| s.flush_session());
     assert_eq!(store.load().routes.get(&display), Some(&id.0), "remembered");
 
     // Its picture arrives and goes to an output window on that display.
@@ -76,6 +77,7 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     view.update_in(vcx, |s, window, cx| s.toggle_outputs(&ToggleOutputs, window, cx));
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |s, _| s.outputs.is_empty() && s.route(&display).is_some()));
+    view.read_with(vcx, |s, _| s.flush_session());
     assert!(!store.load().outputs_on);
 
     // None: the feed closes.

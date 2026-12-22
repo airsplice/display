@@ -63,7 +63,7 @@ A change to the shared crates runs airsplice-player's gates too.
   queue (start delay, resampling, trimming), the session.
 - The window, on GPUI's test platform (`src/ui/tests.rs`): a real OMT
   sender on a test port as the source, picked for the test display; its
-  picture reaching the output window; the route saved; the outputs switch;
+  picture reaching the output window as the very buffer the receiver made, and the old picture being freed; a feed stuck connecting closing without holding up the window; the route saved; the outputs switch;
   a source that is not found keeping its route.
 - The protocols are tested in their crates in airsplice-player, including
   the Syphon client against the server (`crates/syphon/tests/protocol.rs`)

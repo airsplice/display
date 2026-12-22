@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, RenderImage, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
-use crate::session::{Session, Store};
+use crate::session::{Session, Store, Writer};
 use crate::show::Show;
 use crate::sound::{self, Sound};
 use crate::source::{Catalog, Feed, Kind, Listing, SourceId};
@@ -99,7 +99,8 @@ pub struct Station {
     /// Set by the app, never by tests, so tests open no audio device.
     play_sound: bool,
     pub(crate) menu: Option<Menu>,
-    store: Option<Store>,
+    /// Writes the session off the UI thread.
+    writer: Option<Writer>,
     saved: Session,
     /// The show file open, and the show as it was last opened or saved
     /// (what Edited compares with, and keys this version does not know).
@@ -133,6 +134,8 @@ impl Station {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let save_running = Arc::new(AtomicBool::new(false));
+        let writer = store.map(Writer::start);
+        let session_pending = writer.as_ref().map(Writer::pending);
         Station {
             catalog,
             listings: Vec::new(),
@@ -150,7 +153,7 @@ impl Station {
             sound_error: None,
             play_sound: false,
             menu: None,
-            store,
+            writer,
             kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
             file: session.file.clone(),
             notice: None,
@@ -165,9 +168,10 @@ impl Station {
             // the file is replaced whole, so one cut short is never torn.
             _on_quit: cx.on_app_quit(move |_, cx| {
                 let running = save_running.clone();
+                let session_pending = session_pending.clone();
                 let executor = cx.background_executor().clone();
                 async move {
-                    while running.load(Ordering::Acquire) {
+                    while running.load(Ordering::Acquire) || session_pending.as_ref().is_some_and(|p| p.load(Ordering::Acquire) > 0) {
                         executor.timer(Duration::from_millis(5)).await;
                     }
                 }
@@ -316,12 +320,18 @@ impl Station {
         if now == self.saved {
             return;
         }
-        if let Some(store) = &self.store
-            && let Err(e) = store.save(&now)
-        {
-            log::warn!("saving the session: {e}");
+        if let Some(writer) = &self.writer {
+            writer.write(now.clone());
         }
         self.saved = now;
+    }
+
+    /// Wait until the session handed over to be written is on disk. For
+    /// tests; the app never waits.
+    pub fn flush_session(&self) {
+        if let Some(writer) = &self.writer {
+            writer.flush();
+        }
     }
 
     /// Connected displays, the primary first.
