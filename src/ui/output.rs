@@ -2,9 +2,10 @@
 //! of the source routed to it, black around a picture of another shape.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyWindowHandle, App, Bounds, Context, DisplayId, Entity, MouseButton, ObjectFit, RenderImage, Subscription, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img, rgb};
+use gpui::{AnyWindowHandle, App, Bounds, Context, DisplayId, Entity, MouseButton, ObjectFit, RenderImage, Subscription, Task, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img, rgb};
 
 use super::station::Station;
 
@@ -15,8 +16,17 @@ pub struct OutputView {
     /// The image last drawn here: each window uploads its own copy, freed
     /// when the picture changes.
     shown: Option<Arc<RenderImage>>,
+    /// A callback for the display's next refresh is waiting.
+    awaiting: bool,
+    /// When the display last refreshed, as far as this window has heard.
+    refreshed: Instant,
     _observe: Subscription,
+    _fallback: Task<()>,
 }
+
+/// How long without a refresh before the window looks for pictures on its
+/// own (hidden, or on a platform that stops asking for frames).
+const REFRESH_SILENCE: Duration = Duration::from_millis(50);
 
 /// Open the output full screen on `display` (stable id `uuid`).
 pub fn open(display: DisplayId, uuid: String, station: &Entity<Station>, main: AnyWindowHandle, cx: &mut App) -> anyhow::Result<WindowHandle<OutputView>> {
@@ -46,7 +56,31 @@ pub fn open(display: DisplayId, uuid: String, station: &Entity<Station>, main: A
         cover_screen(window);
         #[cfg(not(all(target_os = "macos", not(test))))]
         let _ = window;
-        cx.new(|cx| OutputView { station: station.downgrade(), uuid, main, shown: None, _observe: cx.observe(station, |_, _, cx| cx.notify()) })
+        cx.new(|cx| {
+            // Pictures are looked for at each refresh of the display; this
+            // is for when none comes.
+            let fallback = cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    if this.update(cx, |this: &mut OutputView, cx| this.catch_up(cx)).is_err() {
+                        return;
+                    }
+                }
+            });
+            OutputView {
+                station: station.downgrade(),
+                uuid,
+                main,
+                shown: None,
+                awaiting: false,
+                refreshed: Instant::now(),
+                // A route changed shows as a different picture; the station
+                // changing otherwise (a preview, a menu) is not this window's
+                // business.
+                _observe: cx.observe(station, |this: &mut OutputView, _, cx| this.poll(cx)),
+                _fallback: fallback,
+            }
+        })
     })
 }
 
@@ -96,6 +130,49 @@ impl OutputView {
     }
 }
 
+impl OutputView {
+    /// Redraw if the source has a newer picture than the one shown, or none
+    /// where there was one. A window with nothing new is not redrawn.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let newest = self.station.upgrade().and_then(|s| s.read(cx).newest_for(&self.uuid));
+        let same = match (&self.shown, &newest) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            cx.notify();
+        }
+    }
+
+    /// Called often: looks for a picture if the display has not refreshed
+    /// lately to do it.
+    fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if self.refreshed.elapsed() >= REFRESH_SILENCE {
+            self.poll(cx);
+        }
+    }
+
+    /// Ask to be told of the display's next refresh, once. The picture taken
+    /// then is drawn straight after, so sources of 50 or 60 pictures a second
+    /// are shown at the display's pace, not a timer's.
+    fn await_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.awaiting {
+            return;
+        }
+        self.awaiting = true;
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.awaiting = false;
+                this.refreshed = Instant::now();
+                this.poll(cx);
+                this.await_refresh(window, cx);
+            });
+        });
+    }
+}
+
 impl Render for OutputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let picture = self.station.upgrade().and_then(|s| s.read(cx).newest_for(&self.uuid));
@@ -105,6 +182,7 @@ impl Render for OutputView {
             let _ = window.drop_image(old);
         }
         self.shown = picture.clone();
+        self.await_refresh(window, cx);
         let main = self.main;
         div()
             .id("output")

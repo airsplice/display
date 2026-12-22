@@ -64,8 +64,13 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     tick_until(&view, vcx, "the output window", |s| !s.outputs.is_empty(), || {});
     let output = view.read_with(vcx, |s, _| s.outputs[0].1);
     vcx.run_until_parked();
-    let shown = output.read_with(vcx, |o, _| o.shown().is_some()).unwrap();
-    assert!(shown, "the output shows the picture");
+    // The window looks for its picture itself (at the display's refresh, or
+    // when none comes, on its own timer), not on the station's tick.
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    vcx.run_until_parked();
+    let shown = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap();
+    assert!(shown.is_some(), "the output shows the picture");
+    assert_eq!(shown.unwrap().size(0).width.0, 64);
 
     // Outputs off closes it; the route stays.
     view.update_in(vcx, |s, window, cx| s.toggle_outputs(&ToggleOutputs, window, cx));
@@ -210,4 +215,120 @@ fn an_edit_while_a_save_is_pending_stays_edited_and_saves_run_in_order(cx: &mut 
     vcx.run_until_parked();
     assert!(view.update_in(vcx, |s, window, cx| s.edited(window, cx)), "the edit was not in what was written");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// What the fixed catalog's `open` hands out below: the feed's shared slot,
+/// and a switch that lets a stuck receiver finish stopping.
+static SLOT: std::sync::Mutex<Option<std::sync::Arc<crate::source::Shared>>> = std::sync::Mutex::new(None);
+static RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The tests using the statics above take turns.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A receiver that, like one inside a 2 s connect, takes a while to stop.
+struct Stuck;
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        while !RELEASE.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        STOPPED.store(true, Ordering::Release);
+    }
+}
+
+fn open_stuck(_: &SourceId) -> Option<Feed> {
+    let shared = std::sync::Arc::new(crate::source::Shared::default());
+    *SLOT.lock().unwrap() = Some(shared.clone());
+    Some(Feed::new(shared, Box::new(Stuck)))
+}
+
+fn slot() -> std::sync::Arc<crate::source::Shared> {
+    SLOT.lock().unwrap().clone().expect("the feed was opened")
+}
+
+#[gpui::test]
+fn a_picture_reaches_the_window_uncopied_and_old_pictures_are_released(cx: &mut TestAppContext) {
+    use std::sync::Weak;
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    cx.update(station::bind_keys);
+    RELEASE.store(true, std::sync::atomic::Ordering::Release);
+    let id = SourceId::new(Kind::Omt, "TEST (Pictures)");
+    let catalog = Catalog::Fixed(vec![Listing { id: id.clone(), kind: Kind::Omt, label: "TEST (Pictures)".into() }], open_stuck);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
+    let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
+    tick_until(&view, vcx, "the feed and its output window", |s| !s.feeds.is_empty() && !s.outputs.is_empty(), || {});
+    let output = view.read_with(vcx, |s, _| s.outputs[0].1);
+
+    // The receiving thread's buffer is the very buffer the window shows.
+    let pixels = vec![9u8; 64 * 36 * 4];
+    let at = pixels.as_ptr();
+    slot().picture(64, 36, pixels);
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    view.update_in(vcx, |s, window, cx| s.tick(window, cx));
+    vcx.run_until_parked();
+    let on_screen = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().expect("the output shows it");
+    assert_eq!(on_screen.as_bytes(0).unwrap().as_ptr(), at, "the output window draws the receiver's buffer");
+    let preview = view.read_with(vcx, |s, _| s.image_for(&display)).expect("the preview has it");
+    assert!(std::sync::Arc::ptr_eq(&preview, &on_screen), "preview and output share one image");
+    let first: Weak<_> = std::sync::Arc::downgrade(&on_screen);
+    drop((on_screen, preview));
+
+    // A newer picture replaces it everywhere, and the old one is freed.
+    // (The controls' preview takes a new picture at most every 100 ms.)
+    std::thread::sleep(Duration::from_millis(120));
+    slot().picture(64, 36, vec![3u8; 64 * 36 * 4]);
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    view.update_in(vcx, |s, window, cx| s.tick(window, cx));
+    vcx.run_until_parked();
+    assert!(first.upgrade().is_none(), "nothing keeps the old picture");
+
+    // With nothing new, the window is not asked to draw again.
+    let drawn = view.read_with(vcx, |s, _| s.newest_for(&display)).unwrap();
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    vcx.run_until_parked();
+    assert!(std::sync::Arc::ptr_eq(&output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().unwrap(), &drawn));
+
+    // No route: the pictures are all let go.
+    let second = std::sync::Arc::downgrade(&drawn);
+    drop(drawn);
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
+    tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty() && s.images.is_empty(), || {});
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    vcx.run_until_parked();
+    // The feed (and its slot) go with the last of these.
+    *SLOT.lock().unwrap() = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while second.upgrade().is_some() {
+        assert!(Instant::now() < deadline, "the last picture was kept");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn closing_a_feed_stuck_connecting_does_not_freeze_the_window(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    cx.update(station::bind_keys);
+    RELEASE.store(false, Ordering::Release);
+    STOPPED.store(false, Ordering::Release);
+    let id = SourceId::new(Kind::Omt, "TEST (Stuck)");
+    let catalog = Catalog::Fixed(vec![Listing { id: id.clone(), kind: Kind::Omt, label: "TEST (Stuck)".into() }], open_stuck);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
+    let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
+    tick_until(&view, vcx, "the feed", |s| !s.feeds.is_empty(), || {});
+    // Taking the route away drops the feed.
+    let at = Instant::now();
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
+    tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty(), || {});
+    assert!(at.elapsed() < Duration::from_secs(2), "the window went on while the receiver was still stopping");
+    assert!(!STOPPED.load(Ordering::Acquire), "the receiver is still stuck");
+    RELEASE.store(true, Ordering::Release);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !STOPPED.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "the receiver was never stopped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
