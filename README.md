@@ -49,7 +49,10 @@ File > Save (Cmd-S, or Ctrl-S) writes which source each monitor shows,
 the sound source and the outputs' switch to an `.airsplice` file, under
 `display`; Open (Cmd-O) puts them back, and Save As picks a new file. The
 show's name follows the app's in the title bar, with Edited after it while
-there are changes not yet saved.
+there are changes not yet saved. Saving happens in the background, so the
+outputs and the window carry on while it does; if another Airsplice tool
+has the file locked for 5 seconds, the save gives up with a note in the
+status bar and the show stays Edited.
 
 A monitor is saved as it is listed ("Main display", "Display 2") and by
 its id on this computer. Opened, it is found by its id, else by how it is

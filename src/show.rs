@@ -19,6 +19,8 @@ use serde_norway::{Mapping, Value};
 
 /// The file extension.
 pub const EXTENSION: &str = airsplice_file::EXTENSION;
+/// How long a save waits for another tool that is saving the same file.
+pub const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// The show's section.
 pub const SECTION: &str = "display";
 /// The newest version of the section this reads, and the one it writes.
@@ -128,14 +130,38 @@ impl Show {
     /// Write the show into the `.airsplice` file at `path`, atomically.
     /// Over an existing file, every other section stays as it was; a file
     /// that cannot be read is left alone rather than lose what is in it.
+    /// Waits for the lock and writes on this thread; the window uses
+    /// [`Show::save_async`] instead.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let name = file_name(path);
+        Self::make_folder(path)?;
+        let lock = airsplice_file::Lock::take_within(path, LOCK_TIMEOUT).with_context(|| file_name(path))?;
+        self.write_locked(path, lock)
+    }
+
+    /// [`Show::save`] for a background task: waits for the lock on
+    /// `sleep` (the executor's timer) and for at most [`LOCK_TIMEOUT`], so
+    /// another tool holding it fails the save instead of hanging it.
+    pub async fn save_async<S, F>(&self, path: &Path, sleep: S) -> Result<()>
+    where
+        S: FnMut(std::time::Duration) -> F,
+        F: std::future::Future<Output = ()>,
+    {
+        Self::make_folder(path)?;
+        let lock = airsplice_file::Lock::take_within_async(path, LOCK_TIMEOUT, sleep).await.with_context(|| file_name(path))?;
+        self.write_locked(path, lock)
+    }
+
+    fn make_folder(path: &Path) -> Result<()> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        // Held from the read to the write: another tool saving at the same
-        // moment waits, and then reads what this one wrote.
-        let _lock = airsplice_file::Lock::take(path).with_context(|| name.clone())?;
+        Ok(())
+    }
+
+    /// Held from the read to the write: another tool saving at the same
+    /// moment waits, and then reads what this one wrote.
+    fn write_locked(&self, path: &Path, _lock: airsplice_file::Lock) -> Result<()> {
+        let name = file_name(path);
         let mut doc = match airsplice_file::Document::read(path) {
             Ok(doc) => doc,
             Err(airsplice_file::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => airsplice_file::Document::default(),

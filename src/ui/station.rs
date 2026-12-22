@@ -9,9 +9,10 @@
 //! chosen source's sound. A show file (the `display` section of an
 //! `.airsplice` file) is opened into and saved from the same state.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, RenderImage, Task, Window, WindowHandle, actions};
@@ -98,9 +99,16 @@ pub struct Station {
     pub(crate) kept: Option<Show>,
     /// The last thing opening or saving a show had to say.
     pub(crate) notice: Option<String>,
+    /// Saves of the show file asked for and not started, oldest first.
+    /// One runs at a time, off the UI thread, so none is lost or mixed
+    /// with another.
+    save_queue: VecDeque<(PathBuf, Show)>,
+    /// A save is writing now. Shared so quitting can wait for it briefly.
+    save_running: Arc<AtomicBool>,
     listed: Instant,
     pub(crate) focus: FocusHandle,
     _ticker: Task<()>,
+    _on_quit: gpui::Subscription,
 }
 
 impl Station {
@@ -116,6 +124,7 @@ impl Station {
         });
         let focus = cx.focus_handle();
         window.focus(&focus);
+        let save_running = Arc::new(AtomicBool::new(false));
         Station {
             catalog,
             listings: Vec::new(),
@@ -136,11 +145,24 @@ impl Station {
             kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
             file: session.file.clone(),
             notice: None,
+            save_queue: VecDeque::new(),
+            save_running: save_running.clone(),
             saved: session,
             // Long ago, so the first tick looks at once.
             listed: Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now),
             focus,
             _ticker: ticker,
+            // A save under way gets the moment quitting allows to finish;
+            // the file is replaced whole, so one cut short is never torn.
+            _on_quit: cx.on_app_quit(move |_, cx| {
+                let running = save_running.clone();
+                let executor = cx.background_executor().clone();
+                async move {
+                    while running.load(Ordering::Acquire) {
+                        executor.timer(Duration::from_millis(5)).await;
+                    }
+                }
+            }),
         }
     }
 
@@ -203,20 +225,53 @@ impl Station {
         cx.notify();
     }
 
-    /// Save the show to `path`, and keep it as the show file.
+    /// Save the show to `path`, and keep it as the show file. The show is
+    /// taken now; the writing is done off the UI thread, and the file and
+    /// what Edited compares with change when it has been written. Saves
+    /// asked for meanwhile wait their turn.
     pub fn save_show_to(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let path = crate::show::with_extension(path);
         let show = self.show(window, cx);
-        match show.save(&path) {
-            Ok(()) => {
-                self.file = Some(path);
-                self.kept = Some(show);
-                self.notice = None;
-                self.save();
-            }
-            Err(e) => self.notice = Some(format!("Not saved: {e:#}")),
-        }
+        self.save_queue.push_back((path, show));
+        self.start_next_save(cx);
         cx.notify();
+    }
+
+    fn start_next_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_running.load(Ordering::Acquire) {
+            return;
+        }
+        let Some((path, show)) = self.save_queue.pop_front() else { return };
+        self.save_running.store(true, Ordering::Release);
+        let running = self.save_running.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let written = {
+                let (path, show) = (path.clone(), show.clone());
+                let executor = executor.clone();
+                cx.background_executor().spawn(async move { show.save_async(&path, |d| executor.timer(d)).await }).await
+            };
+            running.store(false, Ordering::Release);
+            let _ = this.update(cx, |this, cx| {
+                match written {
+                    Ok(()) => {
+                        this.file = Some(path);
+                        this.kept = Some(show);
+                        this.notice = None;
+                        this.save();
+                    }
+                    Err(e) => this.notice = Some(format!("Not saved: {e:#}")),
+                }
+                this.start_next_save(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a show file is being written, or waits to be.
+    pub fn saving(&self) -> bool {
+        self.save_running.load(Ordering::Acquire) || !self.save_queue.is_empty()
     }
 
     pub fn open_show(&mut self, _: &OpenShow, window: &mut Window, cx: &mut Context<Self>) {
