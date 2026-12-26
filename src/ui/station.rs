@@ -9,15 +9,16 @@
 //! chosen source's sound. A show file (the `display` section of an
 //! `.airsplice` file) is opened into and saved from the same state.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, RenderImage, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
-use crate::session::{Session, Store};
+use crate::session::{Session, Store, Writer};
 use crate::show::Show;
 use crate::sound::{self, Sound};
 use crate::source::{Catalog, Feed, Kind, Listing, SourceId};
@@ -41,6 +42,10 @@ pub fn bind_keys(cx: &mut App) {
 
 /// How often the sources and displays are looked at again.
 const LIST_EVERY: Duration = Duration::from_millis(750);
+
+/// How often the controls' small previews take a new picture. The output
+/// windows show every picture; a thumbnail need not.
+const PREVIEW_EVERY: Duration = Duration::from_millis(100);
 
 /// A connected display.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,8 +80,12 @@ pub struct Station {
     pub(crate) catalog: Catalog,
     pub(crate) listings: Vec<Listing>,
     pub(crate) feeds: HashMap<SourceId, Feed>,
-    /// Each source's newest picture as an image, and its number.
-    pub(crate) images: HashMap<SourceId, (u64, Arc<RenderImage>)>,
+    /// The controls' preview of each source: its picture as of a moment
+    /// ago (at most `PREVIEW_EVERY` old), its number and when it was taken.
+    /// The output windows do not use these: they take the newest picture.
+    pub(crate) images: HashMap<SourceId, (u64, Arc<RenderImage>, Instant)>,
+    /// Previews no longer kept, for the controls' window to free.
+    stale: Vec<Arc<RenderImage>>,
     /// Display to source.
     pub(crate) routes: BTreeMap<String, SourceId>,
     pub(crate) outputs_on: bool,
@@ -90,7 +99,8 @@ pub struct Station {
     /// Set by the app, never by tests, so tests open no audio device.
     play_sound: bool,
     pub(crate) menu: Option<Menu>,
-    store: Option<Store>,
+    /// Writes the session off the UI thread.
+    writer: Option<Writer>,
     saved: Session,
     /// The show file open, and the show as it was last opened or saved
     /// (what Edited compares with, and keys this version does not know).
@@ -98,9 +108,16 @@ pub struct Station {
     pub(crate) kept: Option<Show>,
     /// The last thing opening or saving a show had to say.
     pub(crate) notice: Option<String>,
+    /// Saves of the show file asked for and not started, oldest first.
+    /// One runs at a time, off the UI thread, so none is lost or mixed
+    /// with another.
+    save_queue: VecDeque<(PathBuf, Show)>,
+    /// A save is writing now. Shared so quitting can wait for it briefly.
+    save_running: Arc<AtomicBool>,
     listed: Instant,
     pub(crate) focus: FocusHandle,
     _ticker: Task<()>,
+    _on_quit: gpui::Subscription,
 }
 
 impl Station {
@@ -116,11 +133,15 @@ impl Station {
         });
         let focus = cx.focus_handle();
         window.focus(&focus);
+        let save_running = Arc::new(AtomicBool::new(false));
+        let writer = store.map(Writer::start);
+        let session_pending = writer.as_ref().map(Writer::pending);
         Station {
             catalog,
             listings: Vec::new(),
             feeds: HashMap::new(),
             images: HashMap::new(),
+            stale: Vec::new(),
             routes: session.routes.iter().map(|(d, s)| (d.clone(), SourceId(s.clone()))).collect(),
             outputs_on: session.outputs_on,
             outputs: Vec::new(),
@@ -132,15 +153,29 @@ impl Station {
             sound_error: None,
             play_sound: false,
             menu: None,
-            store,
+            writer,
             kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
             file: session.file.clone(),
             notice: None,
+            save_queue: VecDeque::new(),
+            save_running: save_running.clone(),
             saved: session,
             // Long ago, so the first tick looks at once.
             listed: Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now),
             focus,
             _ticker: ticker,
+            // A save under way gets the moment quitting allows to finish;
+            // the file is replaced whole, so one cut short is never torn.
+            _on_quit: cx.on_app_quit(move |_, cx| {
+                let running = save_running.clone();
+                let session_pending = session_pending.clone();
+                let executor = cx.background_executor().clone();
+                async move {
+                    while running.load(Ordering::Acquire) || session_pending.as_ref().is_some_and(|p| p.load(Ordering::Acquire) > 0) {
+                        executor.timer(Duration::from_millis(5)).await;
+                    }
+                }
+            }),
         }
     }
 
@@ -203,20 +238,53 @@ impl Station {
         cx.notify();
     }
 
-    /// Save the show to `path`, and keep it as the show file.
+    /// Save the show to `path`, and keep it as the show file. The show is
+    /// taken now; the writing is done off the UI thread, and the file and
+    /// what Edited compares with change when it has been written. Saves
+    /// asked for meanwhile wait their turn.
     pub fn save_show_to(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let path = crate::show::with_extension(path);
         let show = self.show(window, cx);
-        match show.save(&path) {
-            Ok(()) => {
-                self.file = Some(path);
-                self.kept = Some(show);
-                self.notice = None;
-                self.save();
-            }
-            Err(e) => self.notice = Some(format!("Not saved: {e:#}")),
-        }
+        self.save_queue.push_back((path, show));
+        self.start_next_save(cx);
         cx.notify();
+    }
+
+    fn start_next_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_running.load(Ordering::Acquire) {
+            return;
+        }
+        let Some((path, show)) = self.save_queue.pop_front() else { return };
+        self.save_running.store(true, Ordering::Release);
+        let running = self.save_running.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let written = {
+                let (path, show) = (path.clone(), show.clone());
+                let executor = executor.clone();
+                cx.background_executor().spawn(async move { show.save_async(&path, |d| executor.timer(d)).await }).await
+            };
+            running.store(false, Ordering::Release);
+            let _ = this.update(cx, |this, cx| {
+                match written {
+                    Ok(()) => {
+                        this.file = Some(path);
+                        this.kept = Some(show);
+                        this.notice = None;
+                        this.save();
+                    }
+                    Err(e) => this.notice = Some(format!("Not saved: {e:#}")),
+                }
+                this.start_next_save(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a show file is being written, or waits to be.
+    pub fn saving(&self) -> bool {
+        self.save_running.load(Ordering::Acquire) || !self.save_queue.is_empty()
     }
 
     pub fn open_show(&mut self, _: &OpenShow, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,12 +320,18 @@ impl Station {
         if now == self.saved {
             return;
         }
-        if let Some(store) = &self.store
-            && let Err(e) = store.save(&now)
-        {
-            log::warn!("saving the session: {e}");
+        if let Some(writer) = &self.writer {
+            writer.write(now.clone());
         }
         self.saved = now;
+    }
+
+    /// Wait until the session handed over to be written is on disk. For
+    /// tests; the app never waits.
+    pub fn flush_session(&self) {
+        if let Some(writer) = &self.writer {
+            writer.flush();
+        }
     }
 
     /// Connected displays, the primary first.
@@ -296,7 +370,13 @@ impl Station {
 
     /// The picture display `uuid` shows now.
     pub fn image_for(&self, uuid: &str) -> Option<Arc<RenderImage>> {
-        self.images.get(self.routes.get(uuid)?).map(|(_, i)| i.clone())
+        self.images.get(self.routes.get(uuid)?).map(|(_, i, _)| i.clone())
+    }
+
+    /// The newest picture of the source display `uuid` shows, as the feed
+    /// has it now. Only an `Arc` is cloned.
+    pub fn newest_for(&self, uuid: &str) -> Option<Arc<RenderImage>> {
+        self.feeds.get(self.routes.get(uuid)?)?.latest().map(|f| f.image)
     }
 
     /// Show `source` on display `uuid` (or nothing). Remembered.
@@ -373,7 +453,10 @@ impl Station {
     fn sync_feeds(&mut self) {
         let want = self.in_use();
         self.feeds.retain(|id, _| want.contains(id));
-        self.images.retain(|id, _| want.contains(id));
+        let gone: Vec<SourceId> = self.images.keys().filter(|id| !want.contains(id)).cloned().collect();
+        for id in gone {
+            self.stale.extend(self.images.remove(&id).map(|(_, image, _)| image));
+        }
         for id in want {
             if self.feeds.contains_key(&id) || !self.is_listed(&id) {
                 continue;
@@ -445,22 +528,25 @@ impl Station {
         }
     }
 
-    /// Turn each feed's newest picture into an image, once. Whether any
-    /// changed.
+    /// Take each feed's newest picture for the controls' previews, a source
+    /// at most every `PREVIEW_EVERY` (its first at once). The picture is
+    /// already an image: only an `Arc` is swapped. Whether any changed.
     fn take_pictures(&mut self, window: &mut Window) -> bool {
         let mut changed = false;
         for (id, feed) in &self.feeds {
             let Some(frame) = feed.latest() else { continue };
-            if self.images.get(id).is_some_and(|(seq, _)| *seq == frame.seq) {
+            if let Some((seq, _, at)) = self.images.get(id)
+                && (*seq == frame.seq || at.elapsed() < PREVIEW_EVERY)
+            {
                 continue;
             }
-            let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, (*frame.bgra).clone()) else { continue };
-            // GPUI treats the buffer as BGRA, whatever the type's name.
-            let img = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-            if let Some((_, old)) = self.images.insert(id.clone(), (frame.seq, img)) {
+            if let Some((_, old, _)) = self.images.insert(id.clone(), (frame.seq, frame.image, Instant::now())) {
                 let _ = window.drop_image(old);
             }
             changed = true;
+        }
+        for old in self.stale.drain(..) {
+            let _ = window.drop_image(old);
         }
         changed
     }

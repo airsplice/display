@@ -21,7 +21,9 @@ receivers are one implementation.
 
 | Thread | Does |
 |---|---|
-| UI (main) | Every view. A ticker every 16 ms takes each feed's newest picture into an image, and every 750 ms lists the sources again, opens and closes feeds and output windows. Syphon's announcements arrive here too, on the main run loop. |
+| UI (main) | Every view. Each output window takes its source's newest picture at its display's refresh (a pointer swap, no pixels touched). A ticker every 16 ms takes the controls' previews (at most ten a second), and every 750 ms lists the sources again (a read of what discovery found), opens and closes feeds and output windows. Syphon's announcements arrive here too, on the main run loop. |
+| feed-close | One short-lived thread per feed closed: stops the receiver, which joins its threads (one can be inside a 2 s connect), so the UI thread never waits. |
+| session-write | Writes `session.json` when a route, the sound or the switch changes; only the newest of changes made meanwhile is written. |
 | omt-discovery | Browses DNS-SD for OMT senders. |
 | omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX to BGRA there. Each reconnects once a second when it drops. |
 | syphon-client | One per Syphon feed: its message port; each new frame is copied from the server's surface. |
@@ -31,10 +33,16 @@ receivers are one implementation.
 ## How a picture reaches a monitor
 
 A feed's receiver hands each decoded picture to the feed's shared slot,
-numbered. On the tick, `Station::take_pictures` turns a slot whose number
-has changed into one GPUI image per source, however many monitors show it.
-The controls' preview and every output window showing that source draw the
-same image; each window frees its own copy when the picture changes.
+numbered. The receiving thread moves the picture's buffer into a GPUI image
+(`RenderImage`, which owns the BGRA bytes) before it is stored: nothing is
+copied, and the UI thread never touches pixels. Each output window asks GPUI
+for its display's next refresh (`Window::on_next_frame`), looks at its
+source's newest image then, and redraws only if it is not the one it shows;
+a 16 ms timer inside the window does the looking if no refresh has come for
+50 ms (a hidden window, or a platform that stops asking). A window frees the
+image it drew from its own texture atlas when a new one replaces it. The
+controls' previews take a picture at most every 100 ms and free theirs the
+same way, including those of sources no longer in use.
 
 ## The UI
 
