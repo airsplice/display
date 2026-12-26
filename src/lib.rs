@@ -2,7 +2,6 @@
 //! chosen monitors, built on GPUI like
 //! airsplice-player.
 
-pub mod memory;
 pub mod session;
 pub mod show;
 pub mod sound;

@@ -1,8 +1,8 @@
 # Architecture
 
 airsplice-display is one crate, the app and its library. The protocols are
-the shared crates in airsplice-player (`crates/omt`, `crates/syphon`,
-`crates/spout`), used by path, so the player's senders and this app's
+the shared crates in airsplice-common (`crates/omt`, `crates/syphon`,
+`crates/spout`), taken by tag, so the player's senders and this app's
 receivers are one implementation.
 
 ## Layers
@@ -13,7 +13,7 @@ receivers are one implementation.
 | sound | `src/sound.rs` | One source's sound on an audio device: a short queue, resampled to the device. |
 | session | `src/session.rs` | What is kept between launches. |
 | show | `src/show.rs` | The `display` section of `.airsplice` show files, and finding a show's monitors among those connected. |
-| ui | `src/ui/` | The controls window, the output windows, theme, icons and widgets. |
+| ui | `src/ui/` | The controls window and the output windows. |
 
 `source` and `sound` never depend on `ui`.
 
@@ -56,8 +56,9 @@ Rendering is in `src/ui/view/`: the title and status bars in `mod.rs`
 (with the dropdown used throughout), the sources list in `sources.rs`, and
 the display cards in `displays.rs`.
 
-The theme, icons and widgets are copies of airsplice-player's and
-airsplice-lighting's; change them together.
+The theme, icons and widgets are `airsplice-ui`'s, in the airsplice-common
+repository, and every Airsplice app uses them: change them there. So is
+the covering of a whole screen by an output window on macOS.
 
 ## Module map
 

@@ -12,8 +12,7 @@ macOS, Linux (including the Raspberry Pi 5) and Windows.
 cargo run --release
 ```
 
-Building needs airsplice-player checked out beside this repository: the
-protocols live in its shared crates.
+The protocols come from [airsplice-common](https://github.com/airsplice/common), which Cargo fetches.
 
 ## Using it
 

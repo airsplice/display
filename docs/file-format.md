@@ -1,7 +1,7 @@
 # File format
 
 Shows are saved in `.airsplice` files: the versioned YAML documents
-Airsplice tools share, described in airsplice-player's
+Airsplice tools share, described in airsplice-common's
 `crates/file/README.md`. The monitors are the `display` section. One file
 can hold the whole show: airsplice-player's playlist (`player`),
 airsplice-graphics' project (`graphics`) and airsplice-lighting's show
