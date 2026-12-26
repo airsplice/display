@@ -34,7 +34,7 @@ fn dock_icon() {
 }
 
 fn main() {
-    airsplice_display::memory::return_large_blocks();
+    airsplice_memory::return_large_blocks();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
