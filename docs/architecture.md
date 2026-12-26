@@ -1,8 +1,8 @@
 # Architecture
 
 airsplice-display is one crate, the app and its library. The protocols are
-the shared crates in airsplice-player (`crates/omt`, `crates/syphon`,
-`crates/spout`), used by path, so the player's senders and this app's
+the shared crates in airsplice-common (`crates/omt`, `crates/syphon`,
+`crates/spout`), taken by tag, so the player's senders and this app's
 receivers are one implementation.
 
 ## Layers

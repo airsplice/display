@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn opens_its_part_of_the_whole_show_and_keeps_the_rest() {
         // The whole show in airsplice-file's README, as every tool reads it.
-        let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../player/crates/file/README.md"));
+        let readme = airsplice_file::README;
         let start = readme.find("```yaml\n").unwrap() + 8;
         let text = &readme[start..start + readme[start..].find("```").unwrap()];
         let dir = std::env::temp_dir().join(format!("airsplice-display-whole-show-{}", std::process::id()));
