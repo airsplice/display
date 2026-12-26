@@ -113,9 +113,9 @@ impl Show {
     /// The show in the `.airsplice` file at `path`.
     pub fn load(path: &Path) -> Result<Show> {
         let name = file_name(path);
-        let doc = airsplice_file::Document::read(path).with_context(|| name.clone())?;
-        let mut section = match doc.other.get(SECTION) {
-            Some(Value::Mapping(map)) => map.clone(),
+        // Only this section is read: see `airsplice_file::read_section`.
+        let mut section = match airsplice_file::read_section(path, SECTION).with_context(|| name.clone())? {
+            Some(Value::Mapping(map)) => map,
             Some(Value::Null) => Mapping::new(),
             Some(_) => bail!("{name}: {SECTION}: expected a mapping"),
             None => bail!("{name} has no monitors in it"),
@@ -162,15 +162,15 @@ impl Show {
     /// moment waits, and then reads what this one wrote.
     fn write_locked(&self, path: &Path, _lock: airsplice_file::Lock) -> Result<()> {
         let name = file_name(path);
-        let mut doc = match airsplice_file::Document::read(path) {
-            Ok(doc) => doc,
-            Err(airsplice_file::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => airsplice_file::Document::default(),
-            Err(e) => bail!("{name} is not readable as an airsplice file ({e}), so it was left alone"),
-        };
         let text = serde_json::to_string(self)?;
         let Value::Mapping(section) = serde_norway::from_str(&text)? else { bail!("{name}: the show is not a mapping") };
-        doc.other.insert(SECTION.into(), airsplice_file::with_section_version(SECTION_VERSION, section).into());
-        doc.write(path).with_context(|| name.clone())
+        // The other sections are carried over as the text they are,
+        // unread: a lighting show beside these monitors can be very large.
+        let section = airsplice_file::with_section_version(SECTION_VERSION, section);
+        airsplice_file::write_section(path, SECTION, &section).map_err(|e| match e {
+            airsplice_file::Error::Io(_) | airsplice_file::Error::Busy => anyhow::Error::new(e).context(name.to_string()),
+            e => anyhow::anyhow!("{name} is not readable as an airsplice file ({e}), so it was left alone"),
+        })
     }
 }
 
