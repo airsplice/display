@@ -10,7 +10,7 @@ receivers are one implementation.
 | Layer | Path | What it is |
 |---|---|---|
 | source | `src/source/` | The catalog of sources found, and feeds receiving them. Knows nothing of windows. |
-| sound | `src/sound.rs` | One source's sound on an audio device: a short queue, resampled to the device. |
+| sound | `src/sound.rs` | One source's sound on an audio device: resampled to the device's rate by the pushing thread into a lock-free ring that the audio callback only reads. |
 | session | `src/session.rs` | What is kept between launches. |
 | show | `src/show.rs` | The `display` section of `.airsplice` show files, and finding a show's monitors among those connected. |
 | ui | `src/ui/` | The controls window and the output windows. |
@@ -28,7 +28,7 @@ receivers are one implementation.
 | omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX to BGRA there. Each reconnects once a second when it drops. |
 | syphon-client | One per Syphon feed: its message port; each new frame is copied from the server's surface. |
 | spout-receive | One per Spout feed: polls the sender's frame counter and copies new frames out. |
-| audio callback | cpal: plays from the sound queue. |
+| audio callback | cpal: reads the sound ring (no lock, no conversion), skips the oldest sound past 250 ms, plays silence when short. |
 
 ## How a picture reaches a monitor
 
