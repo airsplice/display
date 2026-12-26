@@ -25,6 +25,16 @@ one is being received:
 | Syphon (macOS) | apps on this Mac sharing a picture, as `App - Name` |
 | Spout (Windows) | apps on this PC sharing a picture, by sender name |
 
+Two Syphon servers that describe themselves alike (two copies of one app
+with the same name) are told apart as `App - Name` and `App - Name 2`, in
+the order of their Syphon UUIDs. A server's UUID is made when it starts, so
+that order can change between launches, and a saved route to the second
+one can then show the other. Give servers of the same app different names
+(most apps allow it) to keep routes to them safe. A single server, or ones
+with different names, are not affected. A fix needs a Syphon identity that
+survives a server restarting, which the Syphon directory in
+airsplice-common does not expose today.
+
 Each connected monitor has a card: pick its source from the menu under the
 preview, or None. While a monitor has a source, the picture is full screen
 on it, black around a picture of another shape. A monitor showing the
