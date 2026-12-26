@@ -93,6 +93,8 @@ pub struct Station {
     opening: Vec<String>,
     pub(crate) sound_source: Option<SourceId>,
     sound: Option<Sound>,
+    /// When the sound device may be opened again after it failed.
+    sound_retry: sound::Backoff,
     pub(crate) audio_device: Option<String>,
     pub(crate) devices: Vec<sound::Device>,
     pub(crate) sound_error: Option<String>,
@@ -148,6 +150,7 @@ impl Station {
             opening: Vec::new(),
             sound_source: session.sound.clone().map(SourceId),
             sound: None,
+            sound_retry: sound::Backoff::default(),
             audio_device: session.audio_device.clone(),
             devices: Vec::new(),
             sound_error: None,
@@ -403,6 +406,7 @@ impl Station {
             self.feeds.remove(&id);
         }
         self.sound_source = source;
+        self.sound_retry.reset();
         self.menu = None;
         self.sync_feeds();
         self.save();
@@ -414,6 +418,7 @@ impl Station {
     pub fn set_device(&mut self, device: Option<String>, cx: &mut Context<Self>) {
         self.audio_device = device;
         self.sound = None;
+        self.sound_retry.reset();
         self.menu = None;
         self.sync_sound();
         self.save();
@@ -479,13 +484,17 @@ impl Station {
         if !self.play_sound || !id.kind().is_some_and(Kind::has_sound) {
             return;
         }
-        if self.sound.is_none() {
+        if self.sound.is_none() && self.sound_retry.due(Instant::now()) {
             match Sound::open(self.audio_device.as_deref()) {
                 Ok(s) => {
                     self.sound = Some(s);
                     self.sound_error = None;
+                    self.sound_retry.reset();
                 }
-                Err(e) => self.sound_error = Some(format!("{e:#}")),
+                Err(e) => {
+                    self.sound_error = Some(format!("{e:#}"));
+                    self.sound_retry.failed(Instant::now());
+                }
             }
         }
         if let (Some(feed), Some(sound)) = (self.feeds.get(&id), &self.sound) {

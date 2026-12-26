@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -237,6 +237,38 @@ pub struct Sound {
     input: Input,
 }
 
+/// When to try opening a device again after it failed: soon at first, then
+/// less often, up to [`Backoff::MAX`]. Opening happens on the UI thread
+/// (a cpal stream cannot be moved between threads), so a device that keeps
+/// failing must not be tried at every listing pass.
+#[derive(Default)]
+pub struct Backoff {
+    failures: u32,
+    next: Option<Instant>,
+}
+
+impl Backoff {
+    const FIRST: Duration = Duration::from_millis(1500);
+    const MAX: Duration = Duration::from_secs(30);
+
+    /// Whether a try is allowed at `now`.
+    pub fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|t| now >= t)
+    }
+
+    /// A try failed at `now`: the next one waits twice as long as the last.
+    pub fn failed(&mut self, now: Instant) {
+        let wait = Self::FIRST.saturating_mul(1 << self.failures.min(5)).min(Self::MAX);
+        self.failures = self.failures.saturating_add(1);
+        self.next = Some(now + wait);
+    }
+
+    /// Try at once next time: it worked, or the device or source changed.
+    pub fn reset(&mut self) {
+        *self = Backoff::default();
+    }
+}
+
 /// An output device: its stable id and name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -340,6 +372,25 @@ mod tests {
         tx.push(1000, &[0.1; 2000]);
         rx.pull(0, &mut out);
         assert!(rx.ring.frames() <= 500, "250 ms at 2 kHz");
+    }
+
+    #[test]
+    fn a_failing_device_is_tried_less_and_less_often_until_reset() {
+        let t0 = Instant::now();
+        let mut b = Backoff::default();
+        assert!(b.due(t0), "the first try is at once");
+        b.failed(t0);
+        assert!(!b.due(t0 + Duration::from_millis(750)), "not at the next listing pass");
+        assert!(b.due(t0 + Duration::from_millis(1500)));
+        b.failed(t0 + Duration::from_millis(1500));
+        assert!(!b.due(t0 + Duration::from_millis(4000)), "twice as long the second time");
+        assert!(b.due(t0 + Duration::from_millis(4500)));
+        for _ in 0..20 {
+            b.failed(t0);
+        }
+        assert!(!b.due(t0 + Duration::from_secs(29)) && b.due(t0 + Duration::from_secs(30)), "never longer than 30 s");
+        b.reset();
+        assert!(b.due(t0), "a changed device or source tries at once");
     }
 
     #[test]
