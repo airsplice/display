@@ -138,6 +138,19 @@ fn a_show_file_routes_the_monitors_and_saves_beside_other_tools(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[gpui::test]
+fn a_show_that_cannot_be_read_gives_a_notice_and_changes_nothing(cx: &mut TestAppContext) {
+    let catalog = Catalog::Fixed(Vec::new(), open);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
+    vcx.run_until_parked();
+    let missing = std::env::temp_dir().join(format!("airsplice-display-nosuch-{}.airsplice", std::process::id()));
+    view.update_in(vcx, |s, window, cx| s.open_show_at(&missing, window, cx));
+    vcx.run_until_parked();
+    let (notice, file) = view.read_with(vcx, |s, _| (s.notice.clone(), s.file.clone()));
+    assert!(notice.is_some_and(|n| n.starts_with("Not opened: ")));
+    assert_eq!(file, None);
+}
+
 /// A show file open in a window, with one change made and not yet saved.
 fn edited_show<'a>(cx: &'a mut TestAppContext, name: &str) -> (std::path::PathBuf, gpui::Entity<Station>, &'a mut VisualTestContext, String) {
     cx.update(station::bind_keys);

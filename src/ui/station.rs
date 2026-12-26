@@ -214,19 +214,32 @@ impl Station {
         self.file.is_some() && self.kept.as_ref() != Some(&self.show(window, cx))
     }
 
-    /// Open the show at `path`: its monitors' sources, sound and switch.
+    /// Open the show at `path`: its monitors' sources, sound and switch. The
+    /// file is read off the UI thread (it can be on a slow or sleeping
+    /// disk), and the show is applied when it has been.
     pub fn open_show_at(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let show = match Show::load(path) {
-            Ok(show) => show,
-            Err(e) => {
-                self.notice = Some(format!("Not opened: {e:#}"));
-                cx.notify();
-                return;
-            }
-        };
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |this, cx| {
+            let read = {
+                let path = path.clone();
+                cx.background_executor().spawn(async move { Show::load(&path) }).await
+            };
+            let _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(show) => this.apply_show(&path, show, window, cx),
+                Err(e) => {
+                    this.notice = Some(format!("Not opened: {e:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_show(&mut self, path: &Path, show: Show, window: &mut Window, cx: &mut Context<Self>) {
         let (routes, missing) = show.routes(&self.connected(window, cx));
         self.routes = routes.into_iter().map(|(d, s)| (d, SourceId(s))).collect();
         self.sound_source = show.sound.clone().map(SourceId);
+        self.sound_retry.reset();
         self.outputs_on = show.outputs_on;
         self.notice = match missing {
             0 => None,
