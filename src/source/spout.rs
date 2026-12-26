@@ -1,4 +1,4 @@
-//! Spout sources: a receiver on `crates/spout`, polled on its own thread.
+//! Spout sources: a receiver on airsplice-spout, polled on its own thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

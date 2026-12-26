@@ -1,4 +1,4 @@
-//! Syphon sources: a client on `crates/syphon`.
+//! Syphon sources: a client on airsplice-syphon.
 
 use std::sync::Arc;
 

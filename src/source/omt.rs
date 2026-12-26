@@ -1,4 +1,4 @@
-//! OMT sources: a receiver on `crates/omt`.
+//! OMT sources: a receiver on airsplice-omt.
 
 use std::sync::Arc;
 

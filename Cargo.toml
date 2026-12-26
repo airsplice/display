@@ -62,6 +62,6 @@ opt-level = 3
 lto = "thin"
 
 [patch.crates-io]
-# Builds on Linux with current libc: airsplice-player's patched copy; see
-# ../player/vendor/xattr/PATCHED.md.
+# Builds on Linux with current libc: airsplice-common's patched copy; see
+# vendor/xattr/PATCHED.md there.
 xattr = { path = "../common/vendor/xattr" }
