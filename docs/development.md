@@ -14,8 +14,11 @@ cargo test                  # tests on this machine
 cargo clippy --all-targets  # lints
 ```
 
-Linux (and the Pi's ARM64) in airsplice-player's Docker image, with this
-repository mounted:
+Linux (and the Pi's ARM64) is built and tested in a Docker image that is
+built from the airsplice-player repository, not this one: this repository
+has no Dockerfile. Build the image there first (`cargo xtask linux`, run in
+airsplice-player; it is tagged `airsplice-player-linux`). Then mount this
+repository in it:
 
 ```sh
 cd ..   # the folder holding this repository
@@ -25,7 +28,9 @@ docker run --rm -v "$PWD/display:/work/display" \
   airsplice-player-linux sh -c "cargo clippy --all-targets -- -D warnings && cargo test"
 ```
 
-(`cargo xtask linux` in airsplice-player builds that image.)
+The Rust version in `rust-toolchain.toml` should match the one in that
+repository's `xtask/linux.Dockerfile`. Without the image, `cargo test` and
+`cargo clippy` work on any Linux with GPUI's usual system libraries.
 
 `xattr`, which GPUI pulls in, no longer builds on Linux with current libc;
 `[patch.crates-io]` uses airsplice-common's patched copy

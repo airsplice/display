@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, RenderImage, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
-use crate::session::{Session, Store, Writer};
+use crate::session::{Kept, Session, Writer};
 use crate::show::Show;
 use crate::sound::{self, Sound};
 use crate::source::{Catalog, Feed, Kind, Listing, SourceId};
@@ -93,6 +93,8 @@ pub struct Station {
     opening: Vec<String>,
     pub(crate) sound_source: Option<SourceId>,
     sound: Option<Sound>,
+    /// When the sound device may be opened again after it failed.
+    sound_retry: sound::Backoff,
     pub(crate) audio_device: Option<String>,
     pub(crate) devices: Vec<sound::Device>,
     pub(crate) sound_error: Option<String>,
@@ -108,6 +110,9 @@ pub struct Station {
     pub(crate) kept: Option<Show>,
     /// The last thing opening or saving a show had to say.
     pub(crate) notice: Option<String>,
+    /// The session kept from last time was set aside, and why. Stays until
+    /// it is clicked: opening or saving a show does not answer it.
+    pub(crate) session_notice: Option<String>,
     /// Saves of the show file asked for and not started, oldest first.
     /// One runs at a time, off the UI thread, so none is lost or mixed
     /// with another.
@@ -121,8 +126,8 @@ pub struct Station {
 }
 
 impl Station {
-    pub fn new(catalog: Catalog, store: Option<Store>, window: &mut Window, cx: &mut Context<Self>) -> Station {
-        let session = store.as_ref().map(Store::load).unwrap_or_default();
+    pub fn new(catalog: Catalog, store: Option<Kept>, window: &mut Window, cx: &mut Context<Self>) -> Station {
+        let (session, session_notice) = store.as_ref().map(Kept::load).unwrap_or_default();
         let ticker = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -148,6 +153,7 @@ impl Station {
             opening: Vec::new(),
             sound_source: session.sound.clone().map(SourceId),
             sound: None,
+            sound_retry: sound::Backoff::default(),
             audio_device: session.audio_device.clone(),
             devices: Vec::new(),
             sound_error: None,
@@ -157,6 +163,7 @@ impl Station {
             kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
             file: session.file.clone(),
             notice: None,
+            session_notice,
             save_queue: VecDeque::new(),
             save_running: save_running.clone(),
             saved: session,
@@ -211,19 +218,32 @@ impl Station {
         self.file.is_some() && self.kept.as_ref() != Some(&self.show(window, cx))
     }
 
-    /// Open the show at `path`: its monitors' sources, sound and switch.
+    /// Open the show at `path`: its monitors' sources, sound and switch. The
+    /// file is read off the UI thread (it can be on a slow or sleeping
+    /// disk), and the show is applied when it has been.
     pub fn open_show_at(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let show = match Show::load(path) {
-            Ok(show) => show,
-            Err(e) => {
-                self.notice = Some(format!("Not opened: {e:#}"));
-                cx.notify();
-                return;
-            }
-        };
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |this, cx| {
+            let read = {
+                let path = path.clone();
+                cx.background_executor().spawn(async move { Show::load(&path) }).await
+            };
+            let _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(show) => this.apply_show(&path, show, window, cx),
+                Err(e) => {
+                    this.notice = Some(format!("Not opened: {e:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_show(&mut self, path: &Path, show: Show, window: &mut Window, cx: &mut Context<Self>) {
         let (routes, missing) = show.routes(&self.connected(window, cx));
         self.routes = routes.into_iter().map(|(d, s)| (d, SourceId(s))).collect();
         self.sound_source = show.sound.clone().map(SourceId);
+        self.sound_retry.reset();
         self.outputs_on = show.outputs_on;
         self.notice = match missing {
             0 => None,
@@ -403,6 +423,7 @@ impl Station {
             self.feeds.remove(&id);
         }
         self.sound_source = source;
+        self.sound_retry.reset();
         self.menu = None;
         self.sync_feeds();
         self.save();
@@ -414,6 +435,7 @@ impl Station {
     pub fn set_device(&mut self, device: Option<String>, cx: &mut Context<Self>) {
         self.audio_device = device;
         self.sound = None;
+        self.sound_retry.reset();
         self.menu = None;
         self.sync_sound();
         self.save();
@@ -479,13 +501,17 @@ impl Station {
         if !self.play_sound || !id.kind().is_some_and(Kind::has_sound) {
             return;
         }
-        if self.sound.is_none() {
+        if self.sound.is_none() && self.sound_retry.due(Instant::now()) {
             match Sound::open(self.audio_device.as_deref()) {
                 Ok(s) => {
                     self.sound = Some(s);
                     self.sound_error = None;
+                    self.sound_retry.reset();
                 }
-                Err(e) => self.sound_error = Some(format!("{e:#}")),
+                Err(e) => {
+                    self.sound_error = Some(format!("{e:#}"));
+                    self.sound_retry.failed(Instant::now());
+                }
             }
         }
         if let (Some(feed), Some(sound)) = (self.feeds.get(&id), &self.sound) {

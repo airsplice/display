@@ -1,6 +1,8 @@
-# One Rust version for local builds, the Docker image and CI, so a newer
-# clippy on one of them cannot fail a build that passed on another. Bump it
-# here, in xtask/linux.Dockerfile, and fix what the new clippy reports.
+# One Rust version for local builds and the Linux Docker image, so a newer
+# clippy on one of them cannot fail a build that passed on another. This
+# repository has no Dockerfile: the image is built from the airsplice-player
+# repository. Bump the version here and in that repository's
+# xtask/linux.Dockerfile together, and fix what the new clippy reports.
 [toolchain]
 channel = "1.100.0"
 components = ["clippy"]

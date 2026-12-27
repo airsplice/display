@@ -181,6 +181,33 @@ impl Station {
             .into_any_element()
     }
 
+    /// The session set aside at launch, said on a line of its own above
+    /// the status bar: the sentence is longer than the bar has room for,
+    /// and it wraps in a narrow window. A click puts it away.
+    fn render_session_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.session_notice.clone()?;
+        Some(
+            div()
+                .id("session-notice")
+                .debug_selector(|| "session-notice".into())
+                .flex_none()
+                .px(px(12.))
+                .py(px(6.))
+                .bg(Theme::status_bar_bg())
+                .border_t_1()
+                .border_color(Theme::border())
+                .text_xs()
+                .text_color(Theme::warning())
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session_notice = None;
+                    cx.notify();
+                }))
+                .child(notice)
+                .into_any_element(),
+        )
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let sound_label = self.sound_source.as_ref().map_or("None".to_string(), |s| self.label(s));
         let device_label = self
@@ -262,6 +289,7 @@ impl Render for Station {
             .text_color(Theme::text())
             .child(self.render_title_bar(edited, cx))
             .child(div().flex_1().min_h_0().flex().child(self.render_sources(cx)).child(self.render_displays(&screens, cx)))
+            .children(self.render_session_notice(cx))
             .child(self.render_status_bar(cx))
     }
 }

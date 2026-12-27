@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::station::{self, Station, ToggleOutputs};
-use crate::session::Store;
+use crate::session::Kept;
 use crate::source::{Catalog, Feed, Kind, Listing, SourceId};
 
 /// The test sender's port, for the catalog's `open` (a plain fn).
@@ -46,8 +46,8 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     let id = SourceId::new(Kind::Omt, "TEST (Show)");
     let catalog = Catalog::Fixed(vec![Listing { id: id.clone(), kind: Kind::Omt, label: "TEST (Show)".into() }], open);
     let dir = std::env::temp_dir().join(format!("airsplice-display-test-{}", std::process::id()));
-    let store = Store::new(dir.join("session.json"));
-    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Store::new(dir.join("session.json"))), window, cx));
+    let store = Kept::new(dir.join("session.json"));
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Kept::new(dir.join("session.json"))), window, cx));
     tick_until(&view, vcx, "the source listed", |s| !s.listings.is_empty(), || {});
     assert!(vcx.debug_bounds("source 0").is_some(), "in the sources list");
 
@@ -57,7 +57,7 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
     view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
     view.read_with(vcx, |s, _| s.flush_session());
-    assert_eq!(store.load().routes.get(&display), Some(&id.0), "remembered");
+    assert_eq!(store.load().0.routes.get(&display), Some(&id.0), "remembered");
 
     // Its picture arrives and goes to an output window on that display.
     let red = [0u8, 0, 255, 255].repeat(64 * 36);
@@ -78,7 +78,7 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |s, _| s.outputs.is_empty() && s.route(&display).is_some()));
     view.read_with(vcx, |s, _| s.flush_session());
-    assert!(!store.load().outputs_on);
+    assert!(!store.load().0.outputs_on);
 
     // None: the feed closes.
     view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
@@ -114,7 +114,7 @@ fn a_show_file_routes_the_monitors_and_saves_beside_other_tools(cx: &mut TestApp
     // another computer (its monitor's id is not this one's).
     std::fs::write(&path, "version: 1\ngraphics:\n  version: 1\n  width: 1920\ndisplay:\n  version: 1\n  outputs_on: false\n  sound: omt:HOST (Show)\n  monitors:\n  - display: Main display\n    id: SOMEWHERE-ELSE\n    source: omt:HOST (Show)\n  - display: Display 9\n    id: NOT-HERE\n    source: omt:HOST (Other)\n").unwrap();
     let catalog = Catalog::Fixed(Vec::new(), open);
-    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Store::new(dir.join("session.json"))), window, cx));
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Kept::new(dir.join("session.json"))), window, cx));
     vcx.run_until_parked();
     view.update_in(vcx, |s, window, cx| s.open_show_at(&path, window, cx));
     vcx.run_until_parked();
@@ -135,6 +135,48 @@ fn a_show_file_routes_the_monitors_and_saves_beside_other_tools(cx: &mut TestApp
     assert!(text.contains("graphics:\n  version: 1\n  width: 1920\n"), "the other tool's section stays:\n{text}");
     assert!(text.contains(&format!("  - display: Main display\n    id: {main}\n    source: omt:HOST (Graphics)\n")), "this computer's monitor, as listed and by id:\n{text}");
     assert!(text.contains("  - display: Display 9\n    id: NOT-HERE\n    source: omt:HOST (Other)\n"), "a monitor not connected here is kept:\n{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_show_that_cannot_be_read_gives_a_notice_and_changes_nothing(cx: &mut TestAppContext) {
+    let catalog = Catalog::Fixed(Vec::new(), open);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
+    vcx.run_until_parked();
+    let missing = std::env::temp_dir().join(format!("airsplice-display-nosuch-{}.airsplice", std::process::id()));
+    view.update_in(vcx, |s, window, cx| s.open_show_at(&missing, window, cx));
+    vcx.run_until_parked();
+    let (notice, file) = view.read_with(vcx, |s, _| (s.notice.clone(), s.file.clone()));
+    assert!(notice.is_some_and(|n| n.starts_with("Not opened: ")));
+    assert_eq!(file, None);
+}
+
+#[gpui::test]
+fn a_session_that_cannot_be_read_is_set_aside_and_said_on_screen(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-display-set-aside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let half = "{\n  \"routes\": {\n    \"display-1\": \"omt:HOST (Sh";
+    std::fs::write(dir.join("session.json"), half).unwrap();
+    let catalog = Catalog::Fixed(Vec::new(), open);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Kept::new(dir.join("session.json"))), window, cx));
+    vcx.run_until_parked();
+    // It starts from the defaults, and says what became of the file.
+    let (routes, on, notice) = view.read_with(vcx, |s, _| (s.routes.clone(), s.outputs_on, s.session_notice.clone()));
+    assert!(routes.is_empty() && on);
+    let notice = notice.expect("a notice");
+    assert!(notice.starts_with("The session kept from last time was not opened (") && notice.ends_with("; it is set aside as session.rejected.json"), "{notice}");
+    assert!(vcx.debug_bounds("session-notice").is_some(), "on screen");
+    // What is chosen now is kept, and the file set aside is as it was.
+    let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(SourceId::new(Kind::Omt, "HOST (Show)")), cx));
+    view.read_with(vcx, |s, _| s.flush_session());
+    assert_eq!(Kept::new(dir.join("session.json")).load().0.routes.get(&display).map(String::as_str), Some("omt:HOST (Show)"));
+    assert_eq!(std::fs::read_to_string(dir.join("session.rejected.json")).unwrap(), half);
+    // It stays until it is clicked.
+    assert!(vcx.debug_bounds("session-notice").is_some());
+    click(vcx, "session-notice");
+    assert_eq!(view.read_with(vcx, |s, _| s.session_notice.clone()), None);
     let _ = std::fs::remove_dir_all(dir);
 }
 
