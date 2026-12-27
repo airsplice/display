@@ -12,11 +12,13 @@ use super::{chooser, menu_list};
 
 impl Station {
     pub(super) fn render_displays(&self, screens: &[Screen], cx: &mut Context<Self>) -> AnyElement {
+        let cx: &Context<Self> = cx;
+        let engine = self.engine.read(cx);
         let cards = screens.iter().enumerate().map(|(i, s)| {
-            let route = self.route(&s.uuid).cloned();
-            let picture = self.image_for(&s.uuid);
-            let missing = route.as_ref().is_some_and(|r| !self.is_listed(r));
-            let label = route.as_ref().map_or("None".to_string(), |r| self.label(r));
+            let route = engine.route(&s.uuid).cloned();
+            let picture = self.image_for(&s.uuid, cx);
+            let missing = route.as_ref().is_some_and(|r| !engine.is_listed(r));
+            let label = route.as_ref().map_or("None".to_string(), |r| engine.label(r));
             let open = self.menu == Some(Menu::Route(s.uuid.clone()));
             let uuid = s.uuid.clone();
             let menu = open.then(|| menu_list("route-menu", self.route_choices(route.as_ref(), cx), cx));
@@ -84,7 +86,7 @@ impl Station {
     }
 
     /// The choices for the open display menu.
-    fn route_choices(&self, chosen: Option<&crate::source::SourceId>, cx: &mut Context<Self>) -> Vec<super::Choice> {
+    fn route_choices(&self, chosen: Option<&crate::source::SourceId>, cx: &Context<Self>) -> Vec<super::Choice> {
         self.source_choices(
             chosen,
             false,

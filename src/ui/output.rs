@@ -77,7 +77,7 @@ pub fn open(display: DisplayId, uuid: String, station: &Entity<Station>, main: A
                 refreshed: Instant::now(),
                 // A route changed shows as a different picture; the station
                 // changing otherwise (a preview, a menu) is not this window's
-                // business.
+                // business. The station passes on the engine's changes.
                 _observe: cx.observe(station, |this: &mut OutputView, _, cx| this.poll(cx)),
                 _fallback: fallback,
             }
@@ -96,7 +96,7 @@ impl OutputView {
     /// Redraw if the source has a newer picture than the one shown, or none
     /// where there was one. A window with nothing new is not redrawn.
     fn poll(&mut self, cx: &mut Context<Self>) {
-        let newest = self.station.upgrade().and_then(|s| s.read(cx).newest_for(&self.uuid));
+        let newest = self.station.upgrade().and_then(|s| s.read(cx).engine.read(cx).newest_for(&self.uuid));
         let same = match (&self.shown, &newest) {
             (Some(a), Some(b)) => a.ptr_eq(b),
             (None, None) => true,
@@ -137,7 +137,7 @@ impl OutputView {
 
 impl Render for OutputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let picture = self.station.upgrade().and_then(|s| s.read(cx).newest_for(&self.uuid));
+        let picture = self.station.upgrade().and_then(|s| s.read(cx).engine.read(cx).newest_for(&self.uuid));
         if let Some(old) = self.shown.take()
             && !picture.as_ref().is_some_and(|p| p.ptr_eq(&old))
         {

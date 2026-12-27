@@ -68,7 +68,7 @@ fn main() {
             |window, cx| {
                 cx.new(|cx| {
                     let mut s = Station::new(Catalog::start(), Kept::default_location(), window, cx);
-                    s.enable_sound();
+                    s.enable_sound(cx);
                     s
                 })
             },
