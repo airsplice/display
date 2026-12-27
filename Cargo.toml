@@ -30,9 +30,6 @@ serde_norway = "0.9.42"
 dirs = "7.0.0"
 # The frame type GPUI draws pictures from.
 image = { version = "0.25.1", default-features = false }
-# Turns opaque pictures into planes for the GPU, across cores, on the
-# receiving thread (src/source/yuv.rs). airsplice-omt uses it already.
-rayon = "1"
 # Sound output, as in the Airsplice Player app.
 cpal = "0.18.2"
 # The OMT protocol is in airsplice-common, fetched by branch, shared by the apps.
@@ -55,7 +52,6 @@ airsplice-spout = { git = "https://github.com/airsplice/common", branch = "gpui-
 
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }
-usvg = "0.45"
 
 [profile.dev.package."*"]
 opt-level = 3

@@ -71,7 +71,11 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     let shown = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap();
     assert!(shown.is_some(), "the output shows the picture");
-    assert_eq!(shown.unwrap().size().0, 64);
+    let shown = shown.unwrap();
+    assert_eq!(shown.size().0, 64);
+    // On Linux the receiver's planes reach the window as they were decoded.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert!(matches!(shown, crate::source::Picture::Yuv(_)), "an opaque OMT picture is drawn from planes");
 
     // Outputs off closes it; the route stays.
     view.update_in(vcx, |s, window, cx| s.toggle_outputs(&ToggleOutputs, window, cx));
@@ -275,7 +279,8 @@ fn an_opaque_picture_reaches_the_window_as_planes_and_one_with_a_key_as_an_image
     tick_until(&view, vcx, "the feed and its output window", |s, cx| !s.engine.read(cx).feeds.is_empty() && !s.outputs.is_empty(), || {});
     let output = view.read_with(vcx, |s, _| s.outputs[0].1);
 
-    slot().picture(64, 36, [10u8, 200, 40, 255].repeat(64 * 36));
+    let planes = |a: Option<Vec<u8>>| airsplice_omt::vmx::Planes { width: 64, height: 36, y: vec![120; 64 * 36], cb: vec![90; 32 * 36], cr: vec![160; 32 * 36], a };
+    slot().planes(planes(None));
     vcx.executor().advance_clock(Duration::from_millis(100));
     view.update_in(vcx, |s, window, cx| s.tick(window, cx));
     vcx.run_until_parked();
@@ -286,7 +291,7 @@ fn an_opaque_picture_reaches_the_window_as_planes_and_one_with_a_key_as_an_image
     assert!(preview.ptr_eq(&on_screen), "preview and output share one picture");
 
     std::thread::sleep(Duration::from_millis(120));
-    slot().picture(64, 36, [10u8, 200, 40, 128].repeat(64 * 36));
+    slot().planes(planes(Some(vec![128; 64 * 36])));
     vcx.executor().advance_clock(Duration::from_millis(100));
     view.update_in(vcx, |s, window, cx| s.tick(window, cx));
     vcx.run_until_parked();

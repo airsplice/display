@@ -1,102 +1,69 @@
-//! Opaque pictures as 4:2:0 planes, for GPUI to convert to RGB on the GPU.
+//! OMT pictures as 4:2:0 planes, for GPUI to convert to RGB on the GPU.
 //!
 //! On Linux, airsplice-common's GPUI draws a `YuvImage` (a luma plane and
 //! an interleaved chroma plane) into textures it keeps and reuses while
 //! the pictures keep their size, at 1.5 bytes a pixel. An image is uploaded
-//! as BGRA, 4 bytes a pixel, into a new texture each time. So a received
-//! picture is turned into planes on the receiving thread, and the UI thread
-//! still only swaps an `Arc`. `YuvImage` has no alpha: a picture with any
-//! pixel not opaque (graphics with a key) stays an image.
-//!
-//! The planes are BT.709 at full range (0 to 255 for luma and chroma), so
-//! the trip from the receiver's BGRA and back loses as little as 8 bits
-//! allow. [`MATRIX`] is the GPU's way back.
+//! as BGRA, 4 bytes a pixel, into a new texture each time. So the OMT
+//! receiver hands over the planes it decoded (4:2:2, BT.709 at limited
+//! range), and the receiving thread halves their chroma vertically: the
+//! luma is used as it is, and the UI thread still only swaps an `Arc`.
+//! `YuvImage` has no alpha: a picture with any pixel not opaque (graphics
+//! with a key) is made into BGRA instead.
 
-use rayon::prelude::*;
+use airsplice_omt::vmx::Planes;
 
 /// BT.709's weights of red and blue in luma.
 const KR: f32 = 0.2126;
 const KB: f32 = 0.0722;
 const KG: f32 = 1.0 - KR - KB;
 
-/// Fixed point for the conversion: 16 fractional bits.
-const ONE: i32 = 1 << 16;
-
-/// Each of R, G, B's share of Y, Cb and Cr, in 16-bit fixed point.
-const fn q(x: f32) -> i32 {
-    (x * ONE as f32 + if x < 0.0 { -0.5 } else { 0.5 }) as i32
-}
-const Y_R: i32 = q(KR);
-const Y_G: i32 = q(KG);
-const Y_B: i32 = q(KB);
-const CB_R: i32 = q(-KR / (2.0 * (1.0 - KB)));
-const CB_G: i32 = q(-KG / (2.0 * (1.0 - KB)));
-const CB_B: i32 = q(0.5);
-const CR_R: i32 = q(0.5);
-const CR_G: i32 = q(-KG / (2.0 * (1.0 - KR)));
-const CR_B: i32 = q(-KB / (2.0 * (1.0 - KR)));
-
 /// Four columns mapping (Y, Cb, Cr, 1), each read as 0 to 1, to
-/// (R, G, B, 1): the inverse of what [`nv12_from_bgra`] writes, as
-/// `gpui::YuvImage::new` takes it.
+/// (R, G, B, 1) for BT.709 at limited range (luma 16 to 235, chroma 16 to
+/// 240), as OMT's VMX codes pictures: what `gpui::YuvImage::new` takes.
 pub const MATRIX: [[f32; 4]; 4] = {
-    let rv = 2.0 * (1.0 - KR);
-    let bu = 2.0 * (1.0 - KB);
-    let gu = bu * KB / KG;
-    let gv = rv * KR / KG;
-    let mid = 128.0 / 255.0;
-    [[1.0, 1.0, 1.0, 0.0], [0.0, -gu, bu, 0.0], [rv, -gv, 0.0, 0.0], [-rv * mid, (gu + gv) * mid, -bu * mid, 1.0]]
+    let ys = 255.0 / 219.0;
+    let cs = 255.0 / 224.0;
+    let rv = 2.0 * (1.0 - KR) * cs;
+    let bu = 2.0 * (1.0 - KB) * cs;
+    let gu = 2.0 * (1.0 - KB) * KB / KG * cs;
+    let gv = 2.0 * (1.0 - KR) * KR / KG * cs;
+    let (black, mid) = (16.0 / 255.0, 128.0 / 255.0);
+    [[ys, ys, ys, 0.0], [0.0, -gu, bu, 0.0], [rv, -gv, 0.0, 0.0], [-ys * black - rv * mid, -ys * black + (gu + gv) * mid, -ys * black - bu * mid, 1.0]]
 };
 
-/// Whether every pixel of a BGRA picture is opaque.
-pub fn opaque(bgra: &[u8]) -> bool {
-    bgra.par_chunks(64 * 1024).all(|c| c.as_chunks::<4>().0.iter().all(|p| p[3] == 255))
+/// Whether every pixel is opaque: there is no alpha plane, or every value
+/// in it is 255.
+pub fn opaque(planes: &Planes) -> bool {
+    planes.a.as_ref().is_none_or(|a| a.iter().all(|&v| v == 255))
 }
 
-/// A BGRA picture, rows packed, as NV12: a luma byte for each pixel, rows
-/// packed, then a Cb, Cr pair for each 2x2 block (rows of
-/// `width.div_ceil(2)` pairs, `height.div_ceil(2)` rows), the average of
-/// the pixels in it. `None` if the buffer is not `width * height` pixels
-/// or any pixel is not opaque.
-pub fn nv12_from_bgra(bgra: &[u8], width: usize, height: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-    if width == 0 || height == 0 || bgra.len() != width * height * 4 || !opaque(bgra) {
+/// The 4:2:2 planes as NV12: the luma plane as it is (moved, not copied),
+/// then a Cb, Cr pair for each 2x2 block, the average of the two rows'
+/// samples (a last odd row is taken alone). Rows of `width / 2` pairs,
+/// `height.div_ceil(2)` rows. `None` if the planes are not the sizes
+/// their width and height say.
+pub fn nv12_from_planes(planes: Planes) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (w, h) = (planes.width, planes.height);
+    let cw = w / 2;
+    if w == 0 || h == 0 || w % 2 != 0 || planes.y.len() != w * h || planes.cb.len() != cw * h || planes.cr.len() != cw * h {
         return None;
     }
-    let cw = width.div_ceil(2);
-    let mut y = vec![0u8; width * height];
-    let mut cb_cr = vec![0u8; cw * height.div_ceil(2) * 2];
-    // A band of two rows of luma and the chroma row they share.
-    y.par_chunks_mut(width * 2).zip(cb_cr.par_chunks_mut(cw * 2)).zip(bgra.par_chunks(width * 8)).for_each(|((y, c), rows)| {
-        let rows: Vec<&[u8]> = rows.chunks(width * 4).collect();
-        for (r, row) in rows.iter().enumerate() {
-            for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
-                let (b, g, r_) = (p[0] as i32, p[1] as i32, p[2] as i32);
-                y[r * width + x] = ((Y_R * r_ + Y_G * g + Y_B * b + ONE / 2) >> 16) as u8;
-            }
+    let mut cb_cr = vec![0u8; cw * h.div_ceil(2) * 2];
+    for (row, out) in cb_cr.chunks_exact_mut(cw * 2).enumerate() {
+        let (a, b) = (row * 2 * cw, (row * 2 + 1).min(h - 1) * cw);
+        for x in 0..cw {
+            let avg = |p: &[u8]| (p[a + x] as u16 + p[b + x] as u16).div_ceil(2) as u8;
+            out[x * 2] = avg(&planes.cb);
+            out[x * 2 + 1] = avg(&planes.cr);
         }
-        for cx in 0..cw {
-            let (mut sb, mut sg, mut sr, mut n) = (0, 0, 0, 0);
-            for row in &rows {
-                for x in [cx * 2, cx * 2 + 1] {
-                    if let Some(p) = row.get(x * 4..x * 4 + 4) {
-                        sb += p[0] as i32;
-                        sg += p[1] as i32;
-                        sr += p[2] as i32;
-                        n += 1;
-                    }
-                }
-            }
-            let chroma = |kr: i32, kg: i32, kb: i32| ((kr * sr + kg * sg + kb * sb) / n + 128 * ONE + ONE / 2).clamp(0, 255 * ONE) >> 16;
-            c[cx * 2] = chroma(CB_R, CB_G, CB_B) as u8;
-            c[cx * 2 + 1] = chroma(CR_R, CR_G, CR_B) as u8;
-        }
-    });
-    Some((y, cb_cr))
+    }
+    Some((planes.y, cb_cr))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airsplice_omt::vmx;
 
     /// What the GPU draws for one Y, Cb, Cr: `MATRIX` applied as the
     /// shader applies it, then stored as 8 bits.
@@ -106,64 +73,61 @@ mod tests {
         [channel(0), channel(1), channel(2)]
     }
 
-    fn bgra(w: usize, h: usize, px: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
-        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| px(x, y)).collect()
+    fn planes(w: usize, h: usize, cb: impl Fn(usize, usize) -> u8, a: Option<Vec<u8>>) -> Planes {
+        let cw = w / 2;
+        Planes { width: w, height: h, y: (0..w * h).map(|i| (i % 220 + 16) as u8).collect(), cb: (0..cw * h).map(|i| cb(i % cw, i / cw)).collect(), cr: vec![128; cw * h], a }
     }
 
     #[test]
-    fn planes_are_packed_luma_and_one_chroma_pair_per_block() {
-        for (w, h) in [(4, 2), (5, 3), (1, 1), (64, 36), (1921, 1081)] {
-            let (y, cb_cr) = nv12_from_bgra(&vec![255; w * h * 4], w, h).unwrap();
+    fn luma_is_moved_and_chroma_is_one_pair_per_block() {
+        for (w, h) in [(4, 2), (6, 3), (2, 1), (64, 36), (1920, 1081)] {
+            let p = planes(w, h, |_, _| 128, None);
+            let at = p.y.as_ptr();
+            let (y, cb_cr) = nv12_from_planes(p).unwrap();
+            assert_eq!(y.as_ptr(), at, "{w}x{h}: the decoder's luma, not a copy");
             assert_eq!(y.len(), w * h, "{w}x{h}: luma, rows of {w} bytes without padding");
-            assert_eq!(cb_cr.len(), w.div_ceil(2) * h.div_ceil(2) * 2, "{w}x{h}: chroma, rows of {} pairs", w.div_ceil(2));
+            assert_eq!(cb_cr.len(), (w / 2) * h.div_ceil(2) * 2, "{w}x{h}: chroma, rows of {} pairs", w / 2);
         }
-        assert!(nv12_from_bgra(&[255; 12], 2, 2).is_none(), "a buffer the wrong size is not a picture");
-        assert!(nv12_from_bgra(&[], 0, 0).is_none());
+        let mut short = planes(4, 2, |_, _| 128, None);
+        short.cb.pop();
+        assert!(nv12_from_planes(short).is_none(), "planes the wrong size are not a picture");
     }
 
     #[test]
-    fn each_pixel_has_its_luma_and_each_block_its_chroma_in_place() {
-        // Columns 0 and 1 white, then black, in 6x4: the luma rows follow
-        // the pixels, and chroma pair (cx, cy) is block (cx, cy).
-        let pic = bgra(6, 4, |x, y| if x < 2 && y < 2 { [255, 255, 255, 255] } else if x >= 4 { [255, 0, 0, 255] } else { [0, 0, 0, 255] });
-        let (y, cb_cr) = nv12_from_bgra(&pic, 6, 4).unwrap();
-        assert_eq!(&y[..6], &[255, 255, 0, 0, 18, 18], "row 0: white, white, black, black, blue, blue");
-        assert_eq!(&y[12..18], &[0, 0, 0, 0, 18, 18], "row 2");
-        // Grey blocks have no colour; the blue block's Cb is highest.
-        assert_eq!(&cb_cr[..4], &[128, 128, 128, 128]);
-        assert_eq!(&cb_cr[4..6], &[255, 116], "block 2: blue");
-        assert_eq!(&cb_cr[6..8], &[128, 128], "block 3, second chroma row, starts at 3 pairs in");
+    fn each_chroma_pair_averages_the_two_rows_of_its_block() {
+        // Cb is 10 times the column plus the row: 6x3, three 4:2:2 rows.
+        let (_, cb_cr) = nv12_from_planes(planes(6, 3, |x, y| (10 * x + y) as u8 + 100, None)).unwrap();
+        // Rows 0 and 1 averaged (100.5 rounds up), Cr as it was.
+        assert_eq!(&cb_cr[..6], &[101, 128, 111, 128, 121, 128]);
+        // The odd last row alone, starting 3 pairs in.
+        assert_eq!(&cb_cr[6..], &[102, 128, 112, 128, 122, 128]);
     }
 
     #[test]
-    fn an_odd_edge_takes_the_pixels_it_has() {
-        // 3x1: the last block holds one pixel, red, so its chroma is red's.
-        let pic = bgra(3, 1, |x, _| if x == 2 { [0, 0, 255, 255] } else { [0, 0, 0, 255] });
-        let (_, cb_cr) = nv12_from_bgra(&pic, 3, 1).unwrap();
-        let back = gpu(54, cb_cr[2], cb_cr[3]);
-        assert!(back[0] > 250 && back[1] < 5 && back[2] < 5, "red: {back:?}");
-    }
-
-    #[test]
-    fn the_matrix_gives_back_the_colours_converted() {
-        for &[b, g, r] in &[[0, 0, 0], [255, 255, 255], [0, 0, 255], [0, 255, 0], [255, 0, 0], [40, 200, 90], [128, 128, 128], [10, 20, 250]] {
-            let pic = bgra(2, 2, |_, _| [b, g, r, 255]);
-            let (y, c) = nv12_from_bgra(&pic, 2, 2).unwrap();
-            assert!(y.iter().all(|&v| v == y[0]));
-            let back = gpu(y[0], c[0], c[1]);
-            for (got, want) in back.iter().zip([r, g, b]) {
-                assert!(got.abs_diff(want) <= 2, "{r},{g},{b} came back as {back:?}");
+    fn the_matrix_draws_what_the_cpu_conversion_draws() {
+        for y in (16..=235).step_by(9) {
+            for cb in (16..=240).step_by(16) {
+                for cr in (16..=240).step_by(16) {
+                    let p = Planes { width: 2, height: 1, y: vec![y as u8; 2], cb: vec![cb as u8], cr: vec![cr as u8], a: None };
+                    let cpu = vmx::bgra_from_planes(&p);
+                    let got = gpu(y as u8, cb as u8, cr as u8);
+                    for (g, c) in got.iter().zip([cpu[2], cpu[1], cpu[0]]) {
+                        assert!(g.abs_diff(c) <= 2, "{y},{cb},{cr}: gpu {got:?}, cpu bgra {:?}", &cpu[..4]);
+                    }
+                }
             }
         }
+        assert_eq!(gpu(16, 128, 128), [0, 0, 0], "limited range black");
+        assert_eq!(gpu(235, 128, 128), [255, 255, 255], "limited range white");
         assert_eq!([MATRIX[0][3], MATRIX[1][3], MATRIX[2][3], MATRIX[3][3]], [0.0, 0.0, 0.0, 1.0], "opaque, with no alpha from colour");
     }
 
     #[test]
-    fn a_picture_with_any_pixel_not_opaque_is_not_made_into_planes() {
-        let mut pic = vec![255u8; 64 * 36 * 4];
-        assert!(opaque(&pic));
-        pic[64 * 36 * 4 - 1] = 254;
-        assert!(!opaque(&pic));
-        assert!(nv12_from_bgra(&pic, 64, 36).is_none());
+    fn a_picture_is_opaque_without_an_alpha_plane_or_with_one_all_255() {
+        assert!(opaque(&planes(4, 2, |_, _| 128, None)));
+        assert!(opaque(&planes(4, 2, |_, _| 128, Some(vec![255; 8]))));
+        let mut a = vec![255; 8];
+        a[7] = 254;
+        assert!(!opaque(&planes(4, 2, |_, _| 128, Some(a))));
     }
 }

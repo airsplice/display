@@ -8,6 +8,7 @@
 //! sound (OMT's) to a [`crate::sound::Input`] when one is attached.
 
 pub(crate) mod omt;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod yuv;
 #[cfg(target_os = "windows")]
 mod spout;
@@ -90,17 +91,25 @@ pub enum Picture {
 }
 
 impl Picture {
-    /// The picture for a BGRA buffer of `width` x `height`, rows packed:
-    /// planes where GPUI can draw them and the picture is opaque, else an
+    /// The picture for a BGRA buffer of `width` x `height`, rows packed: an
     /// image owning `bgra`. `None` if the buffer is the wrong size.
     pub fn from_bgra(width: u32, height: u32, bgra: Vec<u8>) -> Option<Picture> {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if let Some((y, cb_cr)) = yuv::nv12_from_bgra(&bgra, width as usize, height as usize) {
-            return Some(Picture::Yuv(Arc::new(gpui::YuvImage::new(width, height, y, cb_cr, yuv::MATRIX))));
-        }
         // GPUI treats the buffer as BGRA, whatever the type's name.
         let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
         Some(Picture::Image(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))))
+    }
+
+    /// The picture for planes as OMT's decoder left them: drawn from them
+    /// on the GPU when opaque, else converted to a BGRA image, which
+    /// carries the alpha. `None` if the planes are the wrong size.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn from_planes(planes: airsplice_omt::vmx::Planes) -> Option<Picture> {
+        let (width, height) = (planes.width as u32, planes.height as u32);
+        if !yuv::opaque(&planes) {
+            return Picture::from_bgra(width, height, airsplice_omt::vmx::bgra_from_planes(&planes));
+        }
+        let (y, cb_cr) = yuv::nv12_from_planes(planes)?;
+        Some(Picture::Yuv(Arc::new(gpui::YuvImage::new(width, height, y, cb_cr, yuv::MATRIX))))
     }
 
     /// Whether both are the same picture.
@@ -155,10 +164,24 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// A new picture has arrived.
+    /// A new picture has arrived, as BGRA.
     pub fn picture(&self, width: u32, height: u32, bgra: Vec<u8>) {
         // On the receiving thread, so the UI thread only ever swaps an `Arc`.
-        let Some(picture) = Picture::from_bgra(width, height, bgra) else { return };
+        if let Some(picture) = Picture::from_bgra(width, height, bgra) {
+            self.store(width, height, picture);
+        }
+    }
+
+    /// A new picture has arrived, as OMT's decoder left it.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn planes(&self, planes: airsplice_omt::vmx::Planes) {
+        let (width, height) = (planes.width as u32, planes.height as u32);
+        if let Some(picture) = Picture::from_planes(planes) {
+            self.store(width, height, picture);
+        }
+    }
+
+    fn store(&self, width: u32, height: u32, picture: Picture) {
         let mut latest = self.latest.lock().unwrap();
         let seq = latest.as_ref().map_or(1, |f| f.seq + 1);
         *latest = Some(Frame { width, height, picture, seq });
@@ -387,16 +410,35 @@ mod tests {
         assert_eq!(feed.latest().unwrap().seq, 1);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     #[test]
-    fn an_opaque_picture_is_drawn_from_planes_where_gpui_can() {
+    fn opaque_planes_are_drawn_from_planes_and_planes_with_alpha_as_an_image() {
+        use airsplice_omt::vmx::Planes;
+        let shared = Arc::new(Shared::default());
+        let feed = Feed::new(shared.clone(), Box::new(()));
+        let planes = |a: Option<Vec<u8>>| Planes { width: 64, height: 35, y: vec![235; 64 * 35], cb: vec![128; 32 * 35], cr: vec![128; 32 * 35], a };
+        shared.planes(planes(None));
+        let f = feed.latest().unwrap();
+        assert!(matches!(f.picture, Picture::Yuv(_)), "the GPU converts it");
+        assert_eq!((f.picture.size(), f.seq), ((64, 35), 1));
+        shared.planes(planes(Some(vec![255; 64 * 35])));
+        assert!(matches!(feed.latest().unwrap().picture, Picture::Yuv(_)), "an alpha plane all opaque is no key");
+        shared.planes(planes(Some(vec![128; 64 * 35])));
+        let f = feed.latest().unwrap();
+        let bgra = f.picture.image().expect("a key keeps its alpha as an image").as_bytes(0).unwrap();
+        assert_eq!(&bgra[..4], &[255, 255, 255, 128], "white, half transparent");
+        // Planes the wrong size are not a picture.
+        shared.planes(Planes { cb: vec![], ..planes(None) });
+        assert_eq!(feed.latest().unwrap().seq, 3);
+    }
+
+    #[test]
+    fn a_bgra_picture_is_an_image() {
         let shared = Arc::new(Shared::default());
         let feed = Feed::new(shared.clone(), Box::new(()));
         shared.picture(63, 35, [0u8, 0, 255, 255].repeat(63 * 35));
         let f = feed.latest().unwrap();
         assert_eq!(f.picture.size(), (63, 35));
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        assert!(matches!(f.picture, Picture::Yuv(_)), "the GPU converts it");
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        assert!(f.picture.image().is_some(), "an image, as before");
+        assert!(f.picture.image().is_some(), "Syphon and Spout pictures are images, opaque or not");
     }
 }

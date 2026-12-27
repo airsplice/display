@@ -69,8 +69,9 @@ A change to the shared crates runs airsplice-common's gates too.
 
 ## What the tests cover
 
-- Models without a window: source ids, feeds, a picture made into planes
-  for the GPU (sizes, rows, chroma, the colour matrix), the output plan,
+- Models without a window: source ids, feeds, OMT's planes made into
+  4:2:0 for the GPU (sizes, rows, chroma, the colour matrix against the
+  CPU conversion, alpha), the output plan,
   the sound queue (start delay, resampling, trimming), the device opened
   on its own thread, the session.
 - The engine on GPUI's test platform with no window

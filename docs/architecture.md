@@ -28,7 +28,7 @@ tool.
 | feed-close | One short-lived thread per feed closed: stops the receiver, which joins its threads (one can be inside a 2 s connect), so the UI thread never waits. |
 | session-write | Writes `session.json` when a route, the sound or the switch changes; only the newest of changes made meanwhile is written. Started once the session has been read, at launch, on GPUI's background threads with the show it names. |
 | omt-discovery | Browses DNS-SD for OMT senders. |
-| omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX to BGRA there, and on Linux an opaque picture is then made into planes for the GPU. Each reconnects once a second when it drops. |
+| omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX there: on Linux to planes, halved vertically in chroma when opaque and converted to BGRA when it has a key; elsewhere to BGRA. Each reconnects once a second when it drops. |
 | syphon-client | One per Syphon feed: its message port; each new frame is copied from the server's surface. |
 | spout-receive | One per Spout feed: polls the sender's frame counter and copies new frames out. |
 | sound-device | Opens the audio device and keeps its stream (a cpal stream stays on the thread that made it) until another device is chosen or the sound is set to none, then closes it. The UI thread only starts it and looks at how it went at its next tick. |
@@ -38,14 +38,18 @@ tool.
 
 A feed's receiver hands each decoded picture to the feed's shared slot,
 numbered. The receiving thread makes it into what GPUI draws before it is
-stored, so the UI thread never touches pixels. On Linux an opaque picture
-becomes 4:2:0 planes (`gpui::YuvImage`, BT.709 at full range, see
-`src/source/yuv.rs`): the patched GPUI uploads them at 1.5 bytes a pixel
-into textures it keeps and reuses while the pictures keep their size, and
-converts them to RGB on the GPU. A picture with any pixel not opaque (a
-graphic with a key), and every picture on macOS and Windows, moves its
-buffer into a GPUI image (`RenderImage`, which owns the BGRA bytes):
-nothing is copied, but each image is a new texture. Each output window asks GPUI
+stored, so the UI thread never touches pixels. On Linux the OMT receiver
+hands over the planes VMX was decoded to (4:2:2, BT.709 at limited range,
+`Receiver::connect_planes`). An opaque picture, one with no alpha plane or
+with every alpha value 255, keeps its luma plane as it is and has its
+chroma rows averaged in pairs to make 4:2:0 (`gpui::YuvImage`, see
+`src/source/yuv.rs`): the patched GPUI uploads it at 1.5 bytes a pixel into
+textures it keeps and reuses while the pictures keep their size, and
+converts it to RGB on the GPU. A picture with a key is converted to BGRA
+by `airsplice_omt::vmx::bgra_from_planes`. That picture, and every picture
+on macOS and Windows (where the receivers give BGRA), moves its buffer into
+a GPUI image (`RenderImage`, which owns the BGRA bytes): nothing is copied,
+but each image is a new texture. Each output window asks GPUI
 for its display's next refresh (`Window::on_next_frame`), looks at its
 source's newest image then, and redraws only if it is not the one it shows;
 a 16 ms timer inside the window does the looking if no refresh has come for
