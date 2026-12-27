@@ -5,5 +5,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# Draws the icons from assets/icon.svg.
-resvg = { version = "0.45", default-features = false }
+# Draws the icons from assets/icon.svg and packages a release; shared by the
+# Airsplice tools in airsplice-common.
+airsplice-package = { git = "https://github.com/airsplice/common", branch = "gpui-and-packaging" }
