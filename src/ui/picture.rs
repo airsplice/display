@@ -17,7 +17,12 @@ pub fn element(picture: &Picture) -> AnyElement {
 /// picture drawn from planes needs nothing: GPUI frees its textures once it
 /// is no longer drawn, and reuses them for the next picture of its size.
 pub fn release(picture: Picture, window: &mut Window) {
-    if let Picture::Image(image) = picture {
-        let _ = window.drop_image(image);
+    // A match, not an `if let`: off Linux there is only the one kind.
+    match picture {
+        Picture::Image(image) => {
+            let _ = window.drop_image(image);
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        Picture::Yuv(_) => {}
     }
 }
