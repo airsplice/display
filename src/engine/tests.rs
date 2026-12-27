@@ -216,7 +216,13 @@ fn a_session_that_cannot_be_read_is_set_aside_and_the_engine_starts_from_the_def
 fn the_session_is_read_without_holding_up_the_ui_thread(cx: &mut TestAppContext) {
     let dir = folder("slow-session");
     let path = dir.join("session.json");
-    assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    // Made with the call, not the `mkfifo` program: a child process holds
+    // copies of this process's files until it starts the program, the lock
+    // files of the save tests running beside this one among them, and a
+    // save would find its show locked for that moment.
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
     let (done, written) = std::sync::mpsc::channel();
     {
         let path = path.clone();
@@ -285,21 +291,6 @@ fn edited_show(cx: &mut TestAppContext, name: &str) -> (std::path::PathBuf, Enti
     (path, engine)
 }
 
-/// Let the saves waiting for the lock take it and finish, within 5 s of
-/// the test clock and 5 s of real time.
-fn settle(engine: &Entity<Engine>, cx: &mut TestAppContext) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    for _ in 0..50 {
-        cx.executor().advance_clock(Duration::from_millis(100));
-        cx.run_until_parked();
-        if !engine.read_with(cx, |e, _| e.saving()) || Instant::now() > deadline {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(!engine.read_with(cx, |e, _| e.saving()), "the saves finished");
-}
-
 fn save(engine: &Entity<Engine>, path: &std::path::Path, cx: &mut TestAppContext) {
     engine.update(cx, |e, cx| e.save_show_to(path, &connected(), cx));
 }
@@ -331,7 +322,7 @@ fn a_save_waiting_on_another_tool_gives_up_with_a_notice_and_never_blocks(cx: &m
     // Once the other tool is done, saving works.
     drop(held);
     save(&engine, &path, cx);
-    settle(&engine, cx);
+    cx.run_until_parked();
     assert!(!engine.read_with(cx, |e, _| e.edited(&connected())));
     assert_eq!(engine.read_with(cx, |e, _| e.notice.clone()), None);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -348,7 +339,9 @@ fn an_edit_while_a_save_is_pending_stays_edited_and_saves_run_in_order(cx: &mut 
     save(&engine, &path, cx);
     cx.run_until_parked();
     drop(held);
-    settle(&engine, cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(!engine.read_with(cx, |e, _| e.saving()));
     assert!(!engine.read_with(cx, |e, _| e.edited(&connected())), "the later save kept the later change");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("source: omt:HOST (Other)"), "the later save is the one in the file:\n{text}");
@@ -359,7 +352,8 @@ fn an_edit_while_a_save_is_pending_stays_edited_and_saves_run_in_order(cx: &mut 
     cx.run_until_parked();
     engine.update(cx, |e, cx| e.set_route(SCREEN, Some(SourceId::new(Kind::Omt, "HOST (Third)")), cx));
     drop(held);
-    settle(&engine, cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
     assert!(engine.read_with(cx, |e, _| e.edited(&connected())), "the edit was not in what was written");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
