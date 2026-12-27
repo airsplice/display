@@ -142,6 +142,28 @@ fn a_sound_device_slow_to_open_does_not_hold_up_the_engine(cx: &mut TestAppConte
     assert_eq!(engine.read_with(cx, |e, _| e.sound_error.clone()), None);
 }
 
+fn slow_devices() -> Vec<crate::sound::Device> {
+    std::thread::sleep(Duration::from_millis(250));
+    vec![crate::sound::Device { id: "usb-1".into(), name: "USB Audio".into() }]
+}
+
+#[gpui::test]
+fn audio_devices_are_listed_without_holding_up_the_ui_thread(cx: &mut TestAppContext) {
+    let engine = engine(cx, Catalog::Fixed(Vec::new(), |_| None), None);
+    let at = Instant::now();
+    engine.update(cx, |e, cx| e.list_devices_with(slow_devices, cx));
+    assert!(at.elapsed() < Duration::from_millis(150), "listed off the UI thread");
+    assert!(engine.read_with(cx, |e, _| e.devices.is_empty()), "not yet");
+    // The listing runs here, on the test's thread.
+    cx.run_until_parked();
+    assert_eq!(engine.read_with(cx, |e, _| e.devices.clone()).len(), 1, "then the menu has them");
+    // Opening the menu lists them again, the same way.
+    let at = Instant::now();
+    engine.update(cx, |e, cx| e.refresh_devices(cx));
+    assert!(at.elapsed() < Duration::from_millis(150));
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn routes_the_sound_and_the_switch_are_kept_in_the_session(cx: &mut TestAppContext) {
     let dir = folder("session");

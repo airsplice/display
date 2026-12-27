@@ -49,9 +49,12 @@ pub struct Engine {
     /// What opens the audio device. Set by the app; tests set one that
     /// opens no device, or none.
     opener: Option<sound::Opener>,
-    /// The system's audio devices are listed for the device menu: the app
-    /// only, so tests ask the system nothing.
-    list_devices: bool,
+    /// What lists the audio devices for the device menu, off the UI thread
+    /// (asking the system can take a while). Set by the app; tests set one
+    /// that asks the system nothing, or none.
+    lister: Option<fn() -> Vec<sound::Device>>,
+    /// A listing is under way: another is not started meanwhile.
+    listing_devices: bool,
     /// The displays connected, as the view last said. What a show opened
     /// is matched against when it has been read.
     connected: Vec<Connected>,
@@ -118,7 +121,8 @@ impl Engine {
             devices: Vec::new(),
             sound_error: None,
             opener: None,
-            list_devices: false,
+            lister: None,
+            listing_devices: false,
             connected: Vec::new(),
             writer: None,
             saved: session,
@@ -177,10 +181,16 @@ impl Engine {
 
     /// Play sound, on the system's devices. Called by the app, not tests,
     /// so tests open no device.
-    pub fn enable_sound(&mut self) {
+    pub fn enable_sound(&mut self, cx: &mut Context<Self>) {
         self.enable_sound_with(sound::open_device);
-        self.list_devices = true;
-        self.devices = sound::devices();
+        self.list_devices_with(sound::devices, cx);
+    }
+
+    /// List audio devices with `lister`, now (off the UI thread) and each
+    /// time the device menu opens.
+    pub fn list_devices_with(&mut self, lister: fn() -> Vec<sound::Device>, cx: &mut Context<Self>) {
+        self.lister = Some(lister);
+        self.refresh_devices(cx);
     }
 
     /// Play sound, opening devices with `opener`.
@@ -188,11 +198,25 @@ impl Engine {
         self.opener = Some(opener);
     }
 
-    /// List the system's audio devices again, for the device menu.
-    pub fn refresh_devices(&mut self) {
-        if self.list_devices {
-            self.devices = sound::devices();
+    /// List the system's audio devices again, for the device menu, off the
+    /// UI thread. The menu shows the list it has until the new one comes.
+    pub fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        let Some(lister) = self.lister else { return };
+        if self.listing_devices {
+            return;
         }
+        self.listing_devices = true;
+        cx.spawn(async move |this, cx| {
+            let devices = cx.background_executor().spawn(async move { lister() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.listing_devices = false;
+                if this.devices != devices {
+                    this.devices = devices;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The displays connected now. The view says so as it looks at them.

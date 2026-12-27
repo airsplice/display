@@ -31,6 +31,7 @@ tool.
 | omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX there: on Linux to planes, halved vertically in chroma when opaque and converted to BGRA when it has a key; elsewhere to BGRA. Each reconnects once a second when it drops. |
 | syphon-client | One per Syphon feed: its message port; each new frame is copied from the server's surface. |
 | spout-receive | One per Spout feed: polls the sender's frame counter and copies new frames out. |
+| GPUI background | Reads the session and its show at launch, reads and writes show files, and lists the audio devices at launch and when the device menu opens. |
 | sound-device | Opens the audio device and keeps its stream (a cpal stream stays on the thread that made it) until another device is chosen or the sound is set to none, then closes it. The UI thread only starts it and looks at how it went at its next tick. |
 | audio callback | cpal: reads the sound ring (no lock, no conversion), skips the oldest sound past 250 ms, plays silence when short. |
 

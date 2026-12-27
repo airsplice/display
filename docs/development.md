@@ -77,7 +77,7 @@ A change to the shared crates runs airsplice-common's gates too.
 - The engine on GPUI's test platform with no window
   (`src/engine/tests.rs`): routes opening and closing feeds as sources
   come and go, a feed stuck connecting closing without holding it up, a
-  sound device slow to open, the session kept and read back, read off
+  sound device slow to open, audio devices slow to list, the session kept and read back, read off
   the UI thread at launch and set aside when it cannot be read, a show
   opened and saved, saves waiting on another tool and running in order.
 - The window, on GPUI's test platform (`src/ui/tests.rs`): a real OMT

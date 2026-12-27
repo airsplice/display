@@ -125,7 +125,7 @@ impl Station {
 
     /// Play sound. Called by the app, not tests, so tests open no device.
     pub fn enable_sound(&mut self, cx: &mut App) {
-        self.engine.update(cx, |e, _| e.enable_sound());
+        self.engine.update(cx, |e, cx| e.enable_sound(cx));
     }
 
     /// The connected displays as a show lists them: id and label.
@@ -242,7 +242,7 @@ impl Station {
     pub fn open_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu.as_ref() == Some(&menu) { None } else { Some(menu) };
         if self.menu == Some(Menu::Device) {
-            self.engine.update(cx, |e, _| e.refresh_devices());
+            self.engine.update(cx, |e, cx| e.refresh_devices(cx));
         }
         cx.notify();
     }
