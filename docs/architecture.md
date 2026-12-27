@@ -2,8 +2,10 @@
 
 airsplice-display is one crate, the app and its library. The protocols are
 the shared crates in airsplice-common (`crates/omt`, `crates/syphon`,
-`crates/spout`), taken by tag, so the player's senders and this app's
-receivers are one implementation.
+`crates/spout`), taken from that repository by branch or tag, so the
+player's senders and this app's receivers are one implementation. GPUI is
+airsplice-common's patched copy (`vendor/gpui`), as in every Airsplice
+tool.
 
 ## Layers
 

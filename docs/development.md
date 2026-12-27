@@ -2,8 +2,10 @@
 
 See [architecture.md](architecture.md) for how the code is laid out.
 
-The protocol crates are in [airsplice-common](https://github.com/airsplice/common), which Cargo fetches
-by the tag in `Cargo.toml`. Nothing needs checking out beside this
+The protocol crates, the packaging code (`airsplice-package`, which
+`xtask` calls) and the patched GPUI are in
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches
+by the branch or tag in `Cargo.toml`. Nothing needs checking out beside this
 repository to build. That repository's README says how to change a crate
 there and this tool together.
 
@@ -32,9 +34,11 @@ The Rust version in `rust-toolchain.toml` should match the one in that
 repository's `xtask/linux.Dockerfile`. Without the image, `cargo test` and
 `cargo clippy` work on any Linux with GPUI's usual system libraries.
 
-`xattr`, which GPUI pulls in, no longer builds on Linux with current libc;
-`[patch.crates-io]` uses airsplice-common's patched copy
-(`vendor/xattr`).
+`[patch.crates-io]` takes three crates from airsplice-common's `vendor`
+folder: GPUI, patched to draw 4:2:0 video on the GPU on Linux (see
+`vendor/gpui/PATCHED.md` there), `blade-graphics`, which that GPUI needs,
+and `xattr`, which GPUI pulls in and which no longer builds on Linux with
+current libc. Every Airsplice tool is built on the same patched GPUI.
 
 ## Icons and packages
 
