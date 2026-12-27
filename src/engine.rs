@@ -507,3 +507,6 @@ impl Engine {
         listed
     }
 }
+
+#[cfg(test)]
+mod tests;
