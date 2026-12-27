@@ -107,9 +107,15 @@ pub struct Station {
     /// only, so tests ask the system nothing.
     list_devices: bool,
     pub(crate) menu: Option<Menu>,
-    /// Writes the session off the UI thread.
+    /// Writes the session off the UI thread. Started once the session kept
+    /// from last time has been read.
     writer: Option<Writer>,
     saved: Session,
+    /// The session kept from last time is being read, off the UI thread.
+    loading: bool,
+    /// Something was chosen while it was being read: what was chosen wins
+    /// over what is read.
+    touched: bool,
     /// The show file open, and the show as it was last opened or saved
     /// (what Edited compares with, and keys this version does not know).
     pub(crate) file: Option<PathBuf>,
@@ -132,8 +138,26 @@ pub struct Station {
 }
 
 impl Station {
+    /// The window starts from the defaults; the session kept from last time,
+    /// and the show it names, are read off the UI thread (either may be on
+    /// a slow or sleeping disk) and applied when they have been.
     pub fn new(catalog: Catalog, store: Option<Kept>, window: &mut Window, cx: &mut Context<Self>) -> Station {
-        let (session, session_notice) = store.as_ref().map(Kept::load).unwrap_or_default();
+        let session = Session::default();
+        let loading = store.is_some();
+        if let Some(store) = store {
+            cx.spawn(async move |this, cx| {
+                let (store, session, notice, kept) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let (session, notice) = store.load();
+                        let kept = session.file.as_deref().and_then(|f| Show::load(f).ok());
+                        (store, session, notice, kept)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.loaded(store, session, notice, kept, cx));
+            })
+            .detach();
+        }
         let ticker = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -145,8 +169,6 @@ impl Station {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let save_running = Arc::new(AtomicBool::new(false));
-        let writer = store.map(Writer::start);
-        let session_pending = writer.as_ref().map(Writer::pending);
         Station {
             catalog,
             listings: Vec::new(),
@@ -166,11 +188,13 @@ impl Station {
             opener: None,
             list_devices: false,
             menu: None,
-            writer,
-            kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
-            file: session.file.clone(),
+            writer: None,
+            loading,
+            touched: false,
+            kept: None,
+            file: None,
             notice: None,
-            session_notice,
+            session_notice: None,
             save_queue: VecDeque::new(),
             save_running: save_running.clone(),
             saved: session,
@@ -180,9 +204,9 @@ impl Station {
             _ticker: ticker,
             // A save under way gets the moment quitting allows to finish;
             // the file is replaced whole, so one cut short is never torn.
-            _on_quit: cx.on_app_quit(move |_, cx| {
+            _on_quit: cx.on_app_quit(move |this, cx| {
                 let running = save_running.clone();
-                let session_pending = session_pending.clone();
+                let session_pending = this.writer.as_ref().map(Writer::pending);
                 let executor = cx.background_executor().clone();
                 async move {
                     while running.load(Ordering::Acquire) || session_pending.as_ref().is_some_and(|p| p.load(Ordering::Acquire) > 0) {
@@ -191,6 +215,29 @@ impl Station {
                 }
             }),
         }
+    }
+
+    /// The session kept from last time has been read: use it, unless
+    /// something was chosen meanwhile, and start writing changes to it.
+    fn loaded(&mut self, store: Kept, session: Session, notice: Option<String>, kept: Option<Show>, cx: &mut Context<Self>) {
+        self.loading = false;
+        self.session_notice = notice;
+        self.writer = Some(Writer::start(store));
+        if !self.touched {
+            self.routes = session.routes.iter().map(|(d, s)| (d.clone(), SourceId(s.clone()))).collect();
+            self.outputs_on = session.outputs_on;
+            self.sound_source = session.sound.clone().map(SourceId);
+            self.audio_device = session.audio_device.clone();
+            self.sound = None;
+            self.sound_retry.reset();
+            self.file = session.file.clone();
+            self.kept = kept;
+            // The next tick opens the feeds and output windows for it.
+            self.listed = Instant::now().checked_sub(LIST_EVERY).unwrap_or_else(Instant::now);
+        }
+        self.saved = session;
+        self.save();
+        cx.notify();
     }
 
     /// Play sound. Called by the app, not tests, so tests open no device.
@@ -349,6 +396,10 @@ impl Station {
     }
 
     fn save(&mut self) {
+        if self.loading {
+            self.touched = true;
+            return;
+        }
         let now = self.session();
         if now == self.saved {
             return;

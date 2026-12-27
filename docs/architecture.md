@@ -25,7 +25,7 @@ tool.
 |---|---|
 | UI (main) | Every view. Each output window takes its source's newest picture at its display's refresh (a pointer swap, no pixels touched). A ticker every 16 ms takes the controls' previews (at most ten a second), and every 750 ms lists the sources again (a read of what discovery found), opens and closes feeds and output windows. Syphon's announcements arrive here too, on the main run loop. |
 | feed-close | One short-lived thread per feed closed: stops the receiver, which joins its threads (one can be inside a 2 s connect), so the UI thread never waits. |
-| session-write | Writes `session.json` when a route, the sound or the switch changes; only the newest of changes made meanwhile is written. |
+| session-write | Writes `session.json` when a route, the sound or the switch changes; only the newest of changes made meanwhile is written. Started once the session has been read, at launch, on GPUI's background threads with the show it names. |
 | omt-discovery | Browses DNS-SD for OMT senders. |
 | omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX to BGRA there, and on Linux an opaque picture is then made into planes for the GPU. Each reconnects once a second when it drops. |
 | syphon-client | One per Syphon feed: its message port; each new frame is copied from the server's surface. |

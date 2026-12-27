@@ -435,3 +435,37 @@ fn a_sound_device_slow_to_open_does_not_hold_up_the_window(cx: &mut TestAppConte
     tick_until(&view, vcx, "the device to fail", |s| s.sound_error.is_some(), || {});
     assert_eq!(view.read_with(vcx, |s, _| s.sound_error.clone()).as_deref(), Some("no audio output"));
 }
+
+/// The session kept from last time is read off the UI thread: here it is a
+/// pipe whose writer takes half a second to come, as a sleeping disk might.
+#[cfg(unix)]
+#[gpui::test]
+fn the_session_is_read_without_holding_up_the_window(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-display-slow-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("session.json");
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    let writer = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            std::fs::write(&path, r#"{"version": 1, "routes": {"display-9": "omt:HOST (Show)"}, "outputs_on": false}"#).unwrap();
+        })
+    };
+    let catalog = Catalog::Fixed(Vec::new(), open);
+    let built = std::cell::Cell::new(Duration::ZERO);
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let at = Instant::now();
+        let station = Station::new(catalog, Some(Kept::new(path.clone())), window, cx);
+        built.set(at.elapsed());
+        station
+    });
+    assert!(built.get() < Duration::from_millis(250), "the window opened before the session was read ({:?})", built.get());
+    writer.join().unwrap();
+    vcx.run_until_parked();
+    let (routes, on) = view.read_with(vcx, |s, _| (s.routes.clone(), s.outputs_on));
+    assert_eq!(routes.get("display-9").map(|s| s.0.as_str()), Some("omt:HOST (Show)"), "then applied");
+    assert!(!on);
+    let _ = std::fs::remove_dir_all(dir);
+}
