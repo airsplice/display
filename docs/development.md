@@ -69,12 +69,23 @@ A change to the shared crates runs airsplice-common's gates too.
 
 ## What the tests cover
 
-- Models without a window: source ids, feeds, the output plan, the sound
-  queue (start delay, resampling, trimming), the session.
+- Models without a window: source ids, feeds, a picture made into planes
+  for the GPU (sizes, rows, chroma, the colour matrix), the output plan,
+  the sound queue (start delay, resampling, trimming), the device opened
+  on its own thread, the session.
+- The engine on GPUI's test platform with no window
+  (`src/engine/tests.rs`): routes opening and closing feeds as sources
+  come and go, a feed stuck connecting closing without holding it up, a
+  sound device slow to open, the session kept and read back, read off
+  the UI thread at launch and set aside when it cannot be read, a show
+  opened and saved, saves waiting on another tool and running in order.
 - The window, on GPUI's test platform (`src/ui/tests.rs`): a real OMT
   sender on a test port as the source, picked for the test display; its
-  picture reaching the output window as the very buffer the receiver made, and the old picture being freed; a feed stuck connecting closing without holding up the window; the route saved; the outputs switch;
-  a source that is not found keeping its route.
+  picture reaching the output window as the very buffer the receiver made
+  (or, on Linux, as planes when it is opaque), and the old picture being
+  freed; the outputs switch; a source that is not found offered in the
+  menu; a show file opened and saved with the keyboard; the notice about
+  a session set aside.
 - The protocols are tested in their crates in airsplice-common, including
   the Syphon client against the server (`crates/syphon/tests/protocol.rs`)
   and the OMT receiver against the sender.

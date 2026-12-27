@@ -15,15 +15,16 @@ tool.
 | sound | `src/sound.rs` | One source's sound on an audio device: resampled to the device's rate by the pushing thread into a lock-free ring that the audio callback only reads. |
 | session | `src/session.rs` | What is kept between launches, in `session.json` through `airsplice_file::store::Store` (version 1): written to a temporary file, synced and renamed into place. A file that cannot be read, or names a newer version, is set aside as `session.rejected.json` and the window says so above the status bar. |
 | show | `src/show.rs` | The `display` section of `.airsplice` show files, and finding a show's monitors among those connected. |
-| ui | `src/ui/` | The controls window and the output windows. |
+| engine | `src/engine.rs` | The show's state and the work behind it, as a GPUI model with no view code: the catalog and feeds, the routes, the sound and its device, the session and the show file. |
+| ui | `src/ui/` | The controls window and the output windows, drawing the engine. |
 
-`source` and `sound` never depend on `ui`.
+`source`, `sound`, `session`, `show` and `engine` never depend on `ui`.
 
 ## Threads
 
 | Thread | Does |
 |---|---|
-| UI (main) | Every view. Each output window takes its source's newest picture at its display's refresh (a pointer swap, no pixels touched). A ticker every 16 ms takes the controls' previews (at most ten a second), and every 750 ms lists the sources again (a read of what discovery found), opens and closes feeds and output windows. Syphon's announcements arrive here too, on the main run loop. |
+| UI (main) | Every view and the engine. Each output window takes its source's newest picture at its display's refresh (a pointer swap, no pixels touched). The controls' ticker every 16 ms ticks the engine, which every 750 ms lists the sources again (a read of what discovery found) and opens and closes feeds; the view then opens and closes output windows and takes the controls' previews (at most ten a second). Syphon's announcements arrive here too, on the main run loop. |
 | feed-close | One short-lived thread per feed closed: stops the receiver, which joins its threads (one can be inside a 2 s connect), so the UI thread never waits. |
 | session-write | Writes `session.json` when a route, the sound or the switch changes; only the newest of changes made meanwhile is written. Started once the session has been read, at launch, on GPUI's background threads with the show it names. |
 | omt-discovery | Browses DNS-SD for OMT senders. |
@@ -54,13 +55,23 @@ frees the textures of planes no longer drawn by itself. The
 controls' previews take a picture at most every 100 ms and free theirs the
 same way, including those of sources no longer in use.
 
-## The UI
+## The engine and the UI
 
-`Station` (`src/ui/station.rs`) is the window's view and holds the state:
-the catalog and its listings, the feeds, the images, the routes (display
-id to source id), the output windows, the sound source and device, and the
-open dropdown. Output windows (`src/ui/output.rs`) read the station for
-their display's picture.
+`Engine` (`src/engine.rs`) is a GPUI model (`Entity<Engine>`) that holds
+the show's state and does its work: the catalog and its listings, the
+feeds, the routes (display id to source id), the sound source, device and
+the thread opening it, the session and its writer, and the show file with
+its saves. It has no view code and knows nothing of windows: the view
+tells it which displays are connected (`set_connected`), and its `tick`
+does what the window's ticker asks of it. Its tests
+(`src/engine/tests.rs`) drive it on GPUI's test platform with no window.
+
+`Station` (`src/ui/station.rs`) is the controls window's view. It observes
+the engine and draws it, turns input into calls on it, and keeps what only
+windows have: the output windows, the controls' previews and the open
+dropdown. Output windows (`src/ui/output.rs`) observe the station, which
+passes on the engine's changes, and read the engine for their display's
+picture.
 
 Rendering is in `src/ui/view/`: the title and status bars in `mod.rs`
 (with the dropdown used throughout), the sources list in `sources.rs`, and
@@ -79,7 +90,10 @@ the covering of a whole screen by an output window on macOS.
 | `src/source/omt.rs`, `syphon.rs`, `spout.rs` | a feed for each kind, on the shared crates |
 | `src/sound.rs` | sound out |
 | `src/session.rs` | the saved session |
-| `src/ui/station.rs` | the window's view and state |
+| `src/engine.rs` | the show's state and work, without a window |
+| `src/engine/tests.rs` | the engine's tests |
+| `src/ui/station.rs` | the controls' view over the engine; output windows and previews |
+| `src/ui/picture.rs` | drawing a picture, image or planes, and freeing it |
 | `src/ui/output.rs` | output windows |
 | `src/ui/view/` | rendering |
 | `src/ui/tests.rs` | the window's tests |
