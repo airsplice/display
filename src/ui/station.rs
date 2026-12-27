@@ -93,14 +93,19 @@ pub struct Station {
     pub(crate) outputs: Vec<(String, WindowHandle<OutputView>)>,
     opening: Vec<String>,
     pub(crate) sound_source: Option<SourceId>,
+    /// The device playing the sound, or being opened on its own thread.
     sound: Option<Sound>,
     /// When the sound device may be opened again after it failed.
     sound_retry: sound::Backoff,
     pub(crate) audio_device: Option<String>,
     pub(crate) devices: Vec<sound::Device>,
     pub(crate) sound_error: Option<String>,
-    /// Set by the app, never by tests, so tests open no audio device.
-    play_sound: bool,
+    /// What opens the audio device. Set by the app; tests set one that
+    /// opens no device, or none.
+    opener: Option<sound::Opener>,
+    /// The system's audio devices are listed for the device menu: the app
+    /// only, so tests ask the system nothing.
+    list_devices: bool,
     pub(crate) menu: Option<Menu>,
     /// Writes the session off the UI thread.
     writer: Option<Writer>,
@@ -158,7 +163,8 @@ impl Station {
             audio_device: session.audio_device.clone(),
             devices: Vec::new(),
             sound_error: None,
-            play_sound: false,
+            opener: None,
+            list_devices: false,
             menu: None,
             writer,
             kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
@@ -189,8 +195,14 @@ impl Station {
 
     /// Play sound. Called by the app, not tests, so tests open no device.
     pub fn enable_sound(&mut self) {
-        self.play_sound = true;
+        self.enable_sound_with(sound::open_device);
+        self.list_devices = true;
         self.devices = sound::devices();
+    }
+
+    /// Play sound, opening devices with `opener`.
+    pub fn enable_sound_with(&mut self, opener: sound::Opener) {
+        self.opener = Some(opener);
     }
 
     fn session(&self) -> Session {
@@ -452,7 +464,7 @@ impl Station {
 
     pub fn open_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu.as_ref() == Some(&menu) { None } else { Some(menu) };
-        if self.menu == Some(Menu::Device) && self.play_sound {
+        if self.menu == Some(Menu::Device) && self.list_devices {
             self.devices = sound::devices();
         }
         cx.notify();
@@ -499,24 +511,36 @@ impl Station {
             self.sound_error = None;
             return;
         };
-        if !self.play_sound || !id.kind().is_some_and(Kind::has_sound) {
+        let Some(opener) = self.opener else { return };
+        if !id.kind().is_some_and(Kind::has_sound) {
             return;
         }
         if self.sound.is_none() && self.sound_retry.due(Instant::now()) {
-            match Sound::open(self.audio_device.as_deref()) {
-                Ok(s) => {
-                    self.sound = Some(s);
-                    self.sound_error = None;
-                    self.sound_retry.reset();
-                }
-                Err(e) => {
-                    self.sound_error = Some(format!("{e:#}"));
-                    self.sound_retry.failed(Instant::now());
-                }
-            }
+            // Opened on the device's own thread; `check_sound` sees how it went.
+            self.sound = Some(Sound::open(self.audio_device.clone(), opener));
         }
-        if let (Some(feed), Some(sound)) = (self.feeds.get(&id), &self.sound) {
-            feed.set_sound(Some(sound.input()));
+        self.check_sound();
+    }
+
+    /// Hand the open device to the sound source's feed, or note that it
+    /// failed and when to try again. Whether anything shown changed.
+    fn check_sound(&mut self) -> bool {
+        let Some(sound) = &mut self.sound else { return false };
+        match sound.poll() {
+            sound::Opening::Pending => false,
+            sound::Opening::Open(input) => {
+                self.sound_retry.reset();
+                if let Some(feed) = self.sound_source.as_ref().and_then(|id| self.feeds.get(id)) {
+                    feed.set_sound(Some(input));
+                }
+                self.sound_error.take().is_some()
+            }
+            sound::Opening::Failed(e) => {
+                self.sound = None;
+                self.sound_error = Some(e);
+                self.sound_retry.failed(Instant::now());
+                true
+            }
         }
     }
 
@@ -590,6 +614,9 @@ impl Station {
             }
             self.sync_feeds();
             self.sync_outputs(window, cx);
+        }
+        if self.sound.as_ref().is_some_and(Sound::pending) {
+            changed |= self.check_sound();
         }
         changed |= self.take_pictures(window);
         if changed {

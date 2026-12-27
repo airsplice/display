@@ -416,3 +416,22 @@ fn an_opaque_picture_reaches_the_window_as_planes_and_one_with_a_key_as_an_image
     view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
     tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty(), || {});
 }
+
+fn slow_broken_device(_: Option<&str>) -> anyhow::Result<(Box<dyn std::any::Any>, crate::sound::Input)> {
+    std::thread::sleep(Duration::from_millis(600));
+    Err(anyhow::anyhow!("no audio output"))
+}
+
+#[gpui::test]
+fn a_sound_device_slow_to_open_does_not_hold_up_the_window(cx: &mut TestAppContext) {
+    let id = SourceId::new(Kind::Omt, "TEST (Sound)");
+    let catalog = Catalog::Fixed(vec![Listing { id: id.clone(), kind: Kind::Omt, label: "TEST (Sound)".into() }], |_| None);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
+    view.update_in(vcx, |s, _, _| s.enable_sound_with(slow_broken_device));
+    let at = Instant::now();
+    view.update_in(vcx, |s, _, cx| s.set_sound(Some(id.clone()), cx));
+    assert!(at.elapsed() < Duration::from_millis(300), "the device is opened on a thread of its own");
+    // How it went reaches the window at a later tick.
+    tick_until(&view, vcx, "the device to fail", |s| s.sound_error.is_some(), || {});
+    assert_eq!(view.read_with(vcx, |s, _| s.sound_error.clone()).as_deref(), Some("no audio output"));
+}
