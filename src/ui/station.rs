@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, RenderImage, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
-use crate::session::{Session, Store, Writer};
+use crate::session::{Kept, Session, Writer};
 use crate::show::Show;
 use crate::sound::{self, Sound};
 use crate::source::{Catalog, Feed, Kind, Listing, SourceId};
@@ -110,6 +110,9 @@ pub struct Station {
     pub(crate) kept: Option<Show>,
     /// The last thing opening or saving a show had to say.
     pub(crate) notice: Option<String>,
+    /// The session kept from last time was set aside, and why. Stays until
+    /// it is clicked: opening or saving a show does not answer it.
+    pub(crate) session_notice: Option<String>,
     /// Saves of the show file asked for and not started, oldest first.
     /// One runs at a time, off the UI thread, so none is lost or mixed
     /// with another.
@@ -123,8 +126,8 @@ pub struct Station {
 }
 
 impl Station {
-    pub fn new(catalog: Catalog, store: Option<Store>, window: &mut Window, cx: &mut Context<Self>) -> Station {
-        let session = store.as_ref().map(Store::load).unwrap_or_default();
+    pub fn new(catalog: Catalog, store: Option<Kept>, window: &mut Window, cx: &mut Context<Self>) -> Station {
+        let (session, session_notice) = store.as_ref().map(Kept::load).unwrap_or_default();
         let ticker = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -160,6 +163,7 @@ impl Station {
             kept: session.file.as_deref().and_then(|f| Show::load(f).ok()),
             file: session.file.clone(),
             notice: None,
+            session_notice,
             save_queue: VecDeque::new(),
             save_running: save_running.clone(),
             saved: session,

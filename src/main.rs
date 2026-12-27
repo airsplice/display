@@ -1,5 +1,5 @@
 use gpui::{App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
-use airsplice_display::session::Store;
+use airsplice_display::session::Kept;
 use airsplice_display::source::Catalog;
 use airsplice_display::ui::icons::Assets;
 use airsplice_display::ui::station::{self, OpenShow, Quit, SaveShow, SaveShowAs, Station, ToggleOutputs};
@@ -67,7 +67,7 @@ fn main() {
             },
             |window, cx| {
                 cx.new(|cx| {
-                    let mut s = Station::new(Catalog::start(), Store::default_location(), window, cx);
+                    let mut s = Station::new(Catalog::start(), Kept::default_location(), window, cx);
                     s.enable_sound();
                     s
                 })
