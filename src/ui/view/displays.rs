@@ -1,9 +1,10 @@
 //! A card for each connected display: what it shows, and a preview.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, ObjectFit, div, img, px, rgb};
+use gpui::{AnyElement, Context, div, px, rgb};
 
 use super::super::icons::Icon;
+use super::super::picture;
 use super::super::station::{Menu, Screen, Station};
 use super::super::theme::Theme;
 use super::super::widgets::{heading, icon, one_line};
@@ -43,7 +44,7 @@ impl Station {
                         .bg(rgb(0x000000))
                         .overflow_hidden()
                         .child(match (&picture, &route) {
-                            (Some(p), _) => img(p.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                            (Some(p), _) => picture::element(p),
                             (None, Some(_)) => div().text_xs().text_color(Theme::text_placeholder()).child(if missing { "Not found" } else { "No picture" }).into_any_element(),
                             (None, None) => icon(Icon::Display, px(28.), Theme::border()).into_any_element(),
                         }),

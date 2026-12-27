@@ -1,21 +1,22 @@
 //! An output: a full-screen window on a display, showing only the picture
 //! of the source routed to it, black around a picture of another shape.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyWindowHandle, App, Bounds, Context, DisplayId, Entity, MouseButton, ObjectFit, RenderImage, Subscription, Task, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img, rgb};
+use gpui::{AnyWindowHandle, App, Bounds, Context, DisplayId, Entity, MouseButton, Subscription, Task, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, rgb};
 
+use super::picture;
 use super::station::Station;
+use crate::source::Picture;
 
 pub struct OutputView {
     station: WeakEntity<Station>,
     uuid: String,
     main: AnyWindowHandle,
-    /// The image last drawn here: each window uploads its own copy, freed
-    /// when the picture changes.
-    shown: Option<Arc<RenderImage>>,
+    /// The picture last drawn here. Each window uploads its own copy of an
+    /// image, freed when the picture changes.
+    shown: Option<Picture>,
     /// A callback for the display's next refresh is waiting.
     awaiting: bool,
     /// When the display last refreshed, as far as this window has heard.
@@ -86,7 +87,7 @@ pub fn open(display: DisplayId, uuid: String, station: &Entity<Station>, main: A
 
 impl OutputView {
     /// The picture it shows now, if any.
-    pub fn shown(&self) -> Option<&Arc<RenderImage>> {
+    pub fn shown(&self) -> Option<&Picture> {
         self.shown.as_ref()
     }
 }
@@ -97,7 +98,7 @@ impl OutputView {
     fn poll(&mut self, cx: &mut Context<Self>) {
         let newest = self.station.upgrade().and_then(|s| s.read(cx).newest_for(&self.uuid));
         let same = match (&self.shown, &newest) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(a), Some(b)) => a.ptr_eq(b),
             (None, None) => true,
             _ => false,
         };
@@ -138,9 +139,9 @@ impl Render for OutputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let picture = self.station.upgrade().and_then(|s| s.read(cx).newest_for(&self.uuid));
         if let Some(old) = self.shown.take()
-            && !picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &old))
+            && !picture.as_ref().is_some_and(|p| p.ptr_eq(&old))
         {
-            let _ = window.drop_image(old);
+            picture::release(old, window);
         }
         self.shown = picture.clone();
         self.await_refresh(window, cx);
@@ -154,6 +155,6 @@ impl Render for OutputView {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let _ = main.update(cx, |_, window, _| window.activate_window());
             })
-            .children(picture.map(|p| img(p).size_full().object_fit(ObjectFit::Contain)))
+            .children(picture.as_ref().map(picture::element))
     }
 }

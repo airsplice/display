@@ -27,7 +27,7 @@ tool.
 | feed-close | One short-lived thread per feed closed: stops the receiver, which joins its threads (one can be inside a 2 s connect), so the UI thread never waits. |
 | session-write | Writes `session.json` when a route, the sound or the switch changes; only the newest of changes made meanwhile is written. |
 | omt-discovery | Browses DNS-SD for OMT senders. |
-| omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX to BGRA there. Each reconnects once a second when it drops. |
+| omt-video, omt-audio | One pair per OMT feed: each connection reads frames; video is decoded from VMX to BGRA there, and on Linux an opaque picture is then made into planes for the GPU. Each reconnects once a second when it drops. |
 | syphon-client | One per Syphon feed: its message port; each new frame is copied from the server's surface. |
 | spout-receive | One per Spout feed: polls the sender's frame counter and copies new frames out. |
 | audio callback | cpal: reads the sound ring (no lock, no conversion), skips the oldest sound past 250 ms, plays silence when short. |
@@ -35,14 +35,21 @@ tool.
 ## How a picture reaches a monitor
 
 A feed's receiver hands each decoded picture to the feed's shared slot,
-numbered. The receiving thread moves the picture's buffer into a GPUI image
-(`RenderImage`, which owns the BGRA bytes) before it is stored: nothing is
-copied, and the UI thread never touches pixels. Each output window asks GPUI
+numbered. The receiving thread makes it into what GPUI draws before it is
+stored, so the UI thread never touches pixels. On Linux an opaque picture
+becomes 4:2:0 planes (`gpui::YuvImage`, BT.709 at full range, see
+`src/source/yuv.rs`): the patched GPUI uploads them at 1.5 bytes a pixel
+into textures it keeps and reuses while the pictures keep their size, and
+converts them to RGB on the GPU. A picture with any pixel not opaque (a
+graphic with a key), and every picture on macOS and Windows, moves its
+buffer into a GPUI image (`RenderImage`, which owns the BGRA bytes):
+nothing is copied, but each image is a new texture. Each output window asks GPUI
 for its display's next refresh (`Window::on_next_frame`), looks at its
 source's newest image then, and redraws only if it is not the one it shows;
 a 16 ms timer inside the window does the looking if no refresh has come for
 50 ms (a hidden window, or a platform that stops asking). A window frees the
-image it drew from its own texture atlas when a new one replaces it. The
+image it drew from its own texture atlas when a new one replaces it; GPUI
+frees the textures of planes no longer drawn by itself. The
 controls' previews take a picture at most every 100 ms and free theirs the
 same way, including those of sources no longer in use.
 

@@ -8,6 +8,7 @@
 //! sound (OMT's) to a [`crate::sound::Input`] when one is attached.
 
 pub(crate) mod omt;
+pub mod yuv;
 #[cfg(target_os = "windows")]
 mod spout;
 #[cfg(target_os = "macos")]
@@ -74,15 +75,74 @@ impl Kind {
     }
 }
 
-/// A picture as received, already in the form GPUI draws (BGRA, rows
-/// packed, in an image that owns the receiver's buffer: nothing is copied
-/// to make it), and its number (one more for each new picture). Cloning
-/// shares the image.
+/// A received picture in the form GPUI draws it, made on the receiving
+/// thread so the UI thread only swaps an `Arc`. Cloning shares it.
+#[derive(Clone)]
+pub enum Picture {
+    /// BGRA, rows packed, in an image that owns the receiver's buffer:
+    /// nothing is copied to make it.
+    Image(Arc<RenderImage>),
+    /// An opaque picture as 4:2:0 planes, which GPUI converts on the GPU
+    /// into textures it reuses (see [`yuv`]). Linux only: elsewhere GPUI
+    /// draws no such pictures.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    Yuv(Arc<gpui::YuvImage>),
+}
+
+impl Picture {
+    /// The picture for a BGRA buffer of `width` x `height`, rows packed:
+    /// planes where GPUI can draw them and the picture is opaque, else an
+    /// image owning `bgra`. `None` if the buffer is the wrong size.
+    pub fn from_bgra(width: u32, height: u32, bgra: Vec<u8>) -> Option<Picture> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some((y, cb_cr)) = yuv::nv12_from_bgra(&bgra, width as usize, height as usize) {
+            return Some(Picture::Yuv(Arc::new(gpui::YuvImage::new(width, height, y, cb_cr, yuv::MATRIX))));
+        }
+        // GPUI treats the buffer as BGRA, whatever the type's name.
+        let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+        Some(Picture::Image(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))))
+    }
+
+    /// Whether both are the same picture.
+    pub fn ptr_eq(&self, other: &Picture) -> bool {
+        match (self, other) {
+            (Picture::Image(a), Picture::Image(b)) => Arc::ptr_eq(a, b),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            (Picture::Yuv(a), Picture::Yuv(b)) => Arc::ptr_eq(a, b),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            _ => false,
+        }
+    }
+
+    /// Width and height in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Picture::Image(i) => {
+                let s = i.size(0);
+                (s.width.0 as u32, s.height.0 as u32)
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Picture::Yuv(y) => (y.width(), y.height()),
+        }
+    }
+
+    /// The image, if it is one.
+    pub fn image(&self) -> Option<&Arc<RenderImage>> {
+        match self {
+            Picture::Image(i) => Some(i),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Picture::Yuv(_) => None,
+        }
+    }
+}
+
+/// A picture as received and its number (one more for each new picture).
+/// Cloning shares the picture.
 #[derive(Clone)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    pub image: Arc<RenderImage>,
+    pub picture: Picture,
     pub seq: u64,
 }
 
@@ -97,14 +157,11 @@ pub struct Shared {
 impl Shared {
     /// A new picture has arrived.
     pub fn picture(&self, width: u32, height: u32, bgra: Vec<u8>) {
-        // On the receiving thread: the buffer is moved into the image, and
-        // the UI thread only ever swaps an `Arc`. GPUI treats the buffer as
-        // BGRA, whatever the type's name.
-        let Some(buffer) = image::RgbaImage::from_raw(width, height, bgra) else { return };
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+        // On the receiving thread, so the UI thread only ever swaps an `Arc`.
+        let Some(picture) = Picture::from_bgra(width, height, bgra) else { return };
         let mut latest = self.latest.lock().unwrap();
         let seq = latest.as_ref().map_or(1, |f| f.seq + 1);
-        *latest = Some(Frame { width, height, image, seq });
+        *latest = Some(Frame { width, height, picture, seq });
         self.connected.store(true, Ordering::Relaxed);
     }
 
@@ -314,18 +371,32 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_is_made_into_an_image_without_copying_its_pixels() {
+    fn a_picture_with_alpha_is_made_into_an_image_without_copying_its_pixels() {
         let shared = Arc::new(Shared::default());
         let feed = Feed::new(shared.clone(), Box::new(()));
+        // Alpha 7: a key, which only an image carries.
         let pixels = vec![7u8; 64 * 36 * 4];
         let at = pixels.as_ptr();
         shared.picture(64, 36, pixels);
         let f = feed.latest().unwrap();
-        assert_eq!(f.image.as_bytes(0).unwrap().as_ptr(), at, "the image owns the receiver's buffer");
+        assert_eq!(f.picture.image().expect("an image").as_bytes(0).unwrap().as_ptr(), at, "the image owns the receiver's buffer");
         // Asking again hands out the same image, not a new one.
-        assert!(Arc::ptr_eq(&f.image, &feed.latest().unwrap().image));
+        assert!(f.picture.ptr_eq(&feed.latest().unwrap().picture));
         // A buffer of the wrong size is not a picture.
         shared.picture(64, 36, vec![0; 10]);
         assert_eq!(feed.latest().unwrap().seq, 1);
+    }
+
+    #[test]
+    fn an_opaque_picture_is_drawn_from_planes_where_gpui_can() {
+        let shared = Arc::new(Shared::default());
+        let feed = Feed::new(shared.clone(), Box::new(()));
+        shared.picture(63, 35, [0u8, 0, 255, 255].repeat(63 * 35));
+        let f = feed.latest().unwrap();
+        assert_eq!(f.picture.size(), (63, 35));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        assert!(matches!(f.picture, Picture::Yuv(_)), "the GPU converts it");
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        assert!(f.picture.image().is_some(), "an image, as before");
     }
 }

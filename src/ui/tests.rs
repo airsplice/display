@@ -71,7 +71,7 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     let shown = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap();
     assert!(shown.is_some(), "the output shows the picture");
-    assert_eq!(shown.unwrap().size(0).width.0, 64);
+    assert_eq!(shown.unwrap().size().0, 64);
 
     // Outputs off closes it; the route stays.
     view.update_in(vcx, |s, window, cx| s.toggle_outputs(&ToggleOutputs, window, cx));
@@ -306,16 +306,17 @@ fn a_picture_reaches_the_window_uncopied_and_old_pictures_are_released(cx: &mut 
     let output = view.read_with(vcx, |s, _| s.outputs[0].1);
 
     // The receiving thread's buffer is the very buffer the window shows.
+    // (Alpha 9: a picture with a key stays an image on every platform.)
     let pixels = vec![9u8; 64 * 36 * 4];
     let at = pixels.as_ptr();
     slot().picture(64, 36, pixels);
     vcx.executor().advance_clock(Duration::from_millis(100));
     view.update_in(vcx, |s, window, cx| s.tick(window, cx));
     vcx.run_until_parked();
-    let on_screen = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().expect("the output shows it");
+    let on_screen = output.read_with(vcx, |o, _| o.shown().and_then(|p| p.image().cloned())).unwrap().expect("the output shows it as an image");
     assert_eq!(on_screen.as_bytes(0).unwrap().as_ptr(), at, "the output window draws the receiver's buffer");
     let preview = view.read_with(vcx, |s, _| s.image_for(&display)).expect("the preview has it");
-    assert!(std::sync::Arc::ptr_eq(&preview, &on_screen), "preview and output share one image");
+    assert!(std::sync::Arc::ptr_eq(preview.image().unwrap(), &on_screen), "preview and output share one image");
     let first: Weak<_> = std::sync::Arc::downgrade(&on_screen);
     drop((on_screen, preview));
 
@@ -332,10 +333,10 @@ fn a_picture_reaches_the_window_uncopied_and_old_pictures_are_released(cx: &mut 
     let drawn = view.read_with(vcx, |s, _| s.newest_for(&display)).unwrap();
     vcx.executor().advance_clock(Duration::from_millis(100));
     vcx.run_until_parked();
-    assert!(std::sync::Arc::ptr_eq(&output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().unwrap(), &drawn));
+    assert!(output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().unwrap().ptr_eq(&drawn));
 
     // No route: the pictures are all let go.
-    let second = std::sync::Arc::downgrade(&drawn);
+    let second = std::sync::Arc::downgrade(drawn.image().unwrap());
     drop(drawn);
     view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
     tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty() && s.images.is_empty(), || {});
@@ -375,4 +376,43 @@ fn closing_a_feed_stuck_connecting_does_not_freeze_the_window(cx: &mut TestAppCo
         assert!(Instant::now() < deadline, "the receiver was never stopped");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// On Linux an opaque picture reaches the output window as planes for the
+/// GPU, the same picture the preview has, and a picture with a key that
+/// follows it is drawn as an image.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+fn an_opaque_picture_reaches_the_window_as_planes_and_one_with_a_key_as_an_image(cx: &mut TestAppContext) {
+    use crate::source::Picture;
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    cx.update(station::bind_keys);
+    RELEASE.store(true, std::sync::atomic::Ordering::Release);
+    let id = SourceId::new(Kind::Omt, "TEST (Planes)");
+    let catalog = Catalog::Fixed(vec![Listing { id: id.clone(), kind: Kind::Omt, label: "TEST (Planes)".into() }], open_stuck);
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
+    let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
+    tick_until(&view, vcx, "the feed and its output window", |s| !s.feeds.is_empty() && !s.outputs.is_empty(), || {});
+    let output = view.read_with(vcx, |s, _| s.outputs[0].1);
+
+    slot().picture(64, 36, [10u8, 200, 40, 255].repeat(64 * 36));
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    view.update_in(vcx, |s, window, cx| s.tick(window, cx));
+    vcx.run_until_parked();
+    let on_screen = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().expect("the output shows it");
+    assert!(matches!(on_screen, Picture::Yuv(_)), "drawn from planes");
+    assert_eq!(on_screen.size(), (64, 36));
+    let preview = view.read_with(vcx, |s, _| s.image_for(&display)).expect("the preview has it");
+    assert!(preview.ptr_eq(&on_screen), "preview and output share one picture");
+
+    std::thread::sleep(Duration::from_millis(120));
+    slot().picture(64, 36, [10u8, 200, 40, 128].repeat(64 * 36));
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    view.update_in(vcx, |s, window, cx| s.tick(window, cx));
+    vcx.run_until_parked();
+    let on_screen = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().expect("the output shows it");
+    assert!(on_screen.image().is_some(), "a picture with a key keeps its alpha as an image");
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
+    tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty(), || {});
 }

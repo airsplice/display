@@ -3,8 +3,8 @@
 //! windows on those displays, and the sound.
 //!
 //! A tick on the UI thread keeps it all in line: it lists the sources
-//! again, opens a feed for each source in use (and closes the rest), turns
-//! each feed's newest picture into an image once, opens and closes output
+//! again, opens a feed for each source in use (and closes the rest), takes
+//! each feed's newest picture for the previews, opens and closes output
 //! windows so every connected display with a source has one, and plays the
 //! chosen source's sound. A show file (the `display` section of an
 //! `.airsplice` file) is opened into and saved from the same state.
@@ -15,13 +15,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, RenderImage, Task, Window, WindowHandle, actions};
+use gpui::{App, Context, FocusHandle, KeyBinding, PathPromptOptions, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
+use super::picture;
 use crate::session::{Kept, Session, Writer};
 use crate::show::Show;
 use crate::sound::{self, Sound};
-use crate::source::{Catalog, Feed, Kind, Listing, SourceId};
+use crate::source::{Catalog, Feed, Kind, Listing, Picture, SourceId};
 
 actions!(airsplice_display, [ToggleOutputs, Quit, CloseMenu, OpenShow, SaveShow, SaveShowAs]);
 
@@ -83,9 +84,9 @@ pub struct Station {
     /// The controls' preview of each source: its picture as of a moment
     /// ago (at most `PREVIEW_EVERY` old), its number and when it was taken.
     /// The output windows do not use these: they take the newest picture.
-    pub(crate) images: HashMap<SourceId, (u64, Arc<RenderImage>, Instant)>,
+    pub(crate) images: HashMap<SourceId, (u64, Picture, Instant)>,
     /// Previews no longer kept, for the controls' window to free.
-    stale: Vec<Arc<RenderImage>>,
+    stale: Vec<Picture>,
     /// Display to source.
     pub(crate) routes: BTreeMap<String, SourceId>,
     pub(crate) outputs_on: bool,
@@ -389,14 +390,14 @@ impl Station {
     }
 
     /// The picture display `uuid` shows now.
-    pub fn image_for(&self, uuid: &str) -> Option<Arc<RenderImage>> {
+    pub fn image_for(&self, uuid: &str) -> Option<Picture> {
         self.images.get(self.routes.get(uuid)?).map(|(_, i, _)| i.clone())
     }
 
     /// The newest picture of the source display `uuid` shows, as the feed
     /// has it now. Only an `Arc` is cloned.
-    pub fn newest_for(&self, uuid: &str) -> Option<Arc<RenderImage>> {
-        self.feeds.get(self.routes.get(uuid)?)?.latest().map(|f| f.image)
+    pub fn newest_for(&self, uuid: &str) -> Option<Picture> {
+        self.feeds.get(self.routes.get(uuid)?)?.latest().map(|f| f.picture)
     }
 
     /// Show `source` on display `uuid` (or nothing). Remembered.
@@ -556,7 +557,8 @@ impl Station {
 
     /// Take each feed's newest picture for the controls' previews, a source
     /// at most every `PREVIEW_EVERY` (its first at once). The picture is
-    /// already an image: only an `Arc` is swapped. Whether any changed.
+    /// already in the form GPUI draws: only an `Arc` is swapped. Whether
+    /// any changed.
     fn take_pictures(&mut self, window: &mut Window) -> bool {
         let mut changed = false;
         for (id, feed) in &self.feeds {
@@ -566,13 +568,13 @@ impl Station {
             {
                 continue;
             }
-            if let Some((_, old, _)) = self.images.insert(id.clone(), (frame.seq, frame.image, Instant::now())) {
-                let _ = window.drop_image(old);
+            if let Some((_, old, _)) = self.images.insert(id.clone(), (frame.seq, frame.picture, Instant::now())) {
+                picture::release(old, window);
             }
             changed = true;
         }
         for old in self.stale.drain(..) {
-            let _ = window.drop_image(old);
+            picture::release(old, window);
         }
         changed
     }
