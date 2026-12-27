@@ -11,7 +11,7 @@ receivers are one implementation.
 |---|---|---|
 | source | `src/source/` | The catalog of sources found, and feeds receiving them. Knows nothing of windows. |
 | sound | `src/sound.rs` | One source's sound on an audio device: resampled to the device's rate by the pushing thread into a lock-free ring that the audio callback only reads. |
-| session | `src/session.rs` | What is kept between launches. |
+| session | `src/session.rs` | What is kept between launches, in `session.json` through `airsplice_file::store::Store` (version 1): written to a temporary file, synced and renamed into place. A file that cannot be read, or names a newer version, is set aside as `session.rejected.json` and the window says so above the status bar. |
 | show | `src/show.rs` | The `display` section of `.airsplice` show files, and finding a show's monitors among those connected. |
 | ui | `src/ui/` | The controls window and the output windows. |
 
