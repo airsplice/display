@@ -66,7 +66,7 @@ impl Kept {
 
     /// In the platform's config folder.
     pub fn default_location() -> Option<Kept> {
-        dirs::config_dir().map(|d| Kept::new(d.join("airsplice-display").join("session.json")))
+        airsplice_file::store::config_dir(dirs::config_dir()).map(|d| Kept::new(d.join("airsplice-display").join("session.json")))
     }
 
     pub fn path(&self) -> &Path {
