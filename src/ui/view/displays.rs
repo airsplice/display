@@ -1,9 +1,10 @@
 //! A card for each connected display: what it shows, and a preview.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, ObjectFit, div, img, px, rgb};
+use gpui::{AnyElement, Context, div, px, rgb};
 
 use super::super::icons::Icon;
+use super::super::picture;
 use super::super::station::{Menu, Screen, Station};
 use super::super::theme::Theme;
 use super::super::widgets::{heading, icon, one_line};
@@ -11,11 +12,13 @@ use super::{chooser, menu_list};
 
 impl Station {
     pub(super) fn render_displays(&self, screens: &[Screen], cx: &mut Context<Self>) -> AnyElement {
+        let cx: &Context<Self> = cx;
+        let engine = self.engine.read(cx);
         let cards = screens.iter().enumerate().map(|(i, s)| {
-            let route = self.route(&s.uuid).cloned();
-            let picture = self.image_for(&s.uuid);
-            let missing = route.as_ref().is_some_and(|r| !self.is_listed(r));
-            let label = route.as_ref().map_or("None".to_string(), |r| self.label(r));
+            let route = engine.route(&s.uuid).cloned();
+            let picture = self.image_for(&s.uuid, cx);
+            let missing = route.as_ref().is_some_and(|r| !engine.is_listed(r));
+            let label = route.as_ref().map_or("None".to_string(), |r| engine.label(r));
             let open = self.menu == Some(Menu::Route(s.uuid.clone()));
             let uuid = s.uuid.clone();
             let menu = open.then(|| menu_list("route-menu", self.route_choices(route.as_ref(), cx), cx));
@@ -43,7 +46,7 @@ impl Station {
                         .bg(rgb(0x000000))
                         .overflow_hidden()
                         .child(match (&picture, &route) {
-                            (Some(p), _) => img(p.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                            (Some(p), _) => picture::element(p),
                             (None, Some(_)) => div().text_xs().text_color(Theme::text_placeholder()).child(if missing { "Not found" } else { "No picture" }).into_any_element(),
                             (None, None) => icon(Icon::Display, px(28.), Theme::border()).into_any_element(),
                         }),
@@ -83,7 +86,7 @@ impl Station {
     }
 
     /// The choices for the open display menu.
-    fn route_choices(&self, chosen: Option<&crate::source::SourceId>, cx: &mut Context<Self>) -> Vec<super::Choice> {
+    fn route_choices(&self, chosen: Option<&crate::source::SourceId>, cx: &Context<Self>) -> Vec<super::Choice> {
         self.source_choices(
             chosen,
             false,

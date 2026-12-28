@@ -47,7 +47,7 @@ pub(crate) struct Choice {
 }
 
 /// An open dropdown's list, just under its button, over what is below.
-fn menu_list(selector: &'static str, choices: Vec<Choice>, cx: &mut Context<Station>) -> AnyElement {
+fn menu_list(selector: &'static str, choices: Vec<Choice>, cx: &Context<Station>) -> AnyElement {
     let items = choices.into_iter().map(|c| {
         div()
             .id(c.id)
@@ -104,8 +104,9 @@ fn menu_list(selector: &'static str, choices: Vec<Choice>, cx: &mut Context<Stat
 impl Station {
     /// The source choices for a dropdown: none, then each source listed (and
     /// the one chosen, if it is not listed now). `pick` acts on the choice.
-    pub(crate) fn source_choices(&self, chosen: Option<&SourceId>, sound_only: bool, prefix: &str, pick: impl Fn(&mut Station, Option<SourceId>, &mut Context<Station>) + Copy + 'static, cx: &mut Context<Self>) -> Vec<Choice> {
-        let mut list: Vec<(SourceId, String, &'static str)> = self
+    pub(crate) fn source_choices(&self, chosen: Option<&SourceId>, sound_only: bool, prefix: &str, pick: impl Fn(&mut Station, Option<SourceId>, &mut Context<Station>) + Copy + 'static, cx: &Context<Self>) -> Vec<Choice> {
+        let engine = self.engine.read(cx);
+        let mut list: Vec<(SourceId, String, &'static str)> = engine
             .listings
             .iter()
             .filter(|l| !sound_only || l.kind.has_sound())
@@ -114,7 +115,7 @@ impl Station {
         if let Some(c) = chosen
             && !list.iter().any(|(id, _, _)| id == c)
         {
-            list.push((c.clone(), self.label(c), "Not found"));
+            list.push((c.clone(), engine.label(c), "Not found"));
         }
         let none = Choice {
             id: ElementId::Name(format!("{prefix}-none").into()),
@@ -138,8 +139,9 @@ impl Station {
     }
 
     fn render_title_bar(&self, edited: bool, cx: &mut Context<Self>) -> AnyElement {
-        let name = self.file.as_deref().and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().into_owned());
-        let on = self.outputs_on;
+        let engine = self.engine.read(cx);
+        let name = engine.file.as_deref().and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().into_owned());
+        let on = engine.outputs_on;
         div()
             .h(px(36.))
             .flex_none()
@@ -185,7 +187,7 @@ impl Station {
     /// the status bar: the sentence is longer than the bar has room for,
     /// and it wraps in a narrow window. A click puts it away.
     fn render_session_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let notice = self.session_notice.clone()?;
+        let notice = self.engine.read(cx).session_notice.clone()?;
         Some(
             div()
                 .id("session-notice")
@@ -199,29 +201,28 @@ impl Station {
                 .text_xs()
                 .text_color(Theme::warning())
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session_notice = None;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.engine.update(cx, |e, cx| e.dismiss_session_notice(cx))))
                 .child(notice)
                 .into_any_element(),
         )
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let sound_label = self.sound_source.as_ref().map_or("None".to_string(), |s| self.label(s));
-        let device_label = self
+        let cx: &Context<Self> = cx;
+        let engine = self.engine.read(cx);
+        let sound_label = engine.sound_source.as_ref().map_or("None".to_string(), |s| engine.label(s));
+        let device_label = engine
             .audio_device
             .as_ref()
-            .and_then(|id| self.devices.iter().find(|d| d.id == *id).map(|d| d.name.clone()))
+            .and_then(|id| engine.devices.iter().find(|d| d.id == *id).map(|d| d.name.clone()))
             .unwrap_or_else(|| "System default".into());
         let sound_menu = (self.menu == Some(Menu::Sound)).then(|| {
-            let chosen = self.sound_source.clone();
+            let chosen = engine.sound_source.clone();
             menu_list("sound-menu", self.source_choices(chosen.as_ref(), true, "sound", |this, s, cx| this.set_sound(s, cx), cx), cx)
         });
         let device_menu = (self.menu == Some(Menu::Device)).then(|| {
             let mut choices = vec![(None, "System default".to_string())];
-            choices.extend(self.devices.iter().map(|d| (Some(d.id.clone()), d.name.clone())));
+            choices.extend(engine.devices.iter().map(|d| (Some(d.id.clone()), d.name.clone())));
             let items = choices
                 .into_iter()
                 .enumerate()
@@ -229,7 +230,7 @@ impl Station {
                     id: ElementId::Name(format!("device-{i}").into()),
                     label: name,
                     detail: None,
-                    selected: id == self.audio_device,
+                    selected: id == engine.audio_device,
                     on_click: Box::new(cx.listener(move |this, _, _, cx| this.set_device(id.clone(), cx))),
                 })
                 .collect();
@@ -253,7 +254,7 @@ impl Station {
                 div()
                     .relative()
                     .w(px(240.))
-                    .child(chooser("sound-choice", sound_label, self.menu == Some(Menu::Sound), self.sound_source.is_none()).debug_selector(|| "sound-choice".into()).on_click(cx.listener(|this, _, _, cx| this.open_menu(Menu::Sound, cx))))
+                    .child(chooser("sound-choice", sound_label, self.menu == Some(Menu::Sound), engine.sound_source.is_none()).debug_selector(|| "sound-choice".into()).on_click(cx.listener(|this, _, _, cx| this.open_menu(Menu::Sound, cx))))
                     .children(sound_menu),
             )
             .child("on")
@@ -264,8 +265,8 @@ impl Station {
                     .child(chooser("device-choice", device_label, self.menu == Some(Menu::Device), false).on_click(cx.listener(|this, _, _, cx| this.open_menu(Menu::Device, cx))))
                     .children(device_menu),
             )
-            .children(self.sound_error.clone().map(|e| div().text_color(Theme::warning()).child(e)))
-            .children(self.notice.clone().map(|n| div().debug_selector(|| "show-notice".into()).text_color(Theme::warning()).child(n)))
+            .children(engine.sound_error.clone().map(|e| div().text_color(Theme::warning()).child(e)))
+            .children(engine.notice.clone().map(|n| div().debug_selector(|| "show-notice".into()).text_color(Theme::warning()).child(n)))
             .into_any_element()
     }
 }

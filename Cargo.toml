@@ -11,7 +11,8 @@ members = [".", "xtask"]
 default-members = ["."]
 
 [dependencies]
-# UI: GPUI, a GPU-accelerated UI framework, as in the Airsplice Player app.
+# UI: GPUI, a GPU-accelerated UI framework, patched in airsplice-common (see
+# [patch.crates-io] below) as in the other Airsplice tools.
 gpui = "0.2.2"
 anyhow = "1"
 log = "0.4"
@@ -19,20 +20,20 @@ env_logger = "0.11"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Shows are the `display` section of .airsplice files, the documents the
-# Airsplice tools share. The crate is in airsplice-common, fetched by tag.
-airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+# Airsplice tools share. The crate is in airsplice-common, fetched by branch.
+airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
 # The palette, icons and small components the apps share, the macOS screen
 # covering, and the allocator setting.
-airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
-airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
 serde_norway = "0.9.42"
 dirs = "7.0.0"
 # The frame type GPUI draws pictures from.
 image = { version = "0.25.1", default-features = false }
 # Sound output, as in the Airsplice Player app.
 cpal = "0.18.2"
-# The OMT protocol is in airsplice-common, fetched by tag, shared by the apps.
-airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+# The OMT protocol is in airsplice-common, fetched by branch, shared by the apps.
+airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
 
 # The Windows exe's icon and title: see build.rs.
 [target.'cfg(windows)'.build-dependencies]
@@ -41,17 +42,21 @@ winresource = "0.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-airsplice-syphon = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-syphon = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
 # The Dock icon when run with `cargo run`.
 objc2 = "0.6"
 
 
 [target.'cfg(target_os = "windows")'.dependencies]
-airsplice-spout = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-spout = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
 
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }
-usvg = "0.45"
+
+# A test makes a named pipe without starting a program: see
+# src/engine/tests.rs.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
 
 [profile.dev.package."*"]
 opt-level = 3
@@ -62,4 +67,10 @@ lto = "thin"
 [patch.crates-io]
 # Builds on Linux with current libc: airsplice-common's patched copy; see
 # vendor/xattr/PATCHED.md there.
-xattr = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+xattr = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+# Draws 4:2:0 video on the GPU on Linux; see vendor/gpui/PATCHED.md in
+# airsplice-common. Every Airsplice tool is built on this copy.
+gpui = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+# Imports a hardware decoder's buffers for GPUI; see
+# vendor/blade-graphics/PATCHED.md in airsplice-common.
+blade-graphics = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }

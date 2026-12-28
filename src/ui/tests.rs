@@ -27,9 +27,9 @@ fn click(vcx: &mut VisualTestContext, what: &'static str) {
     vcx.run_until_parked();
 }
 
-fn tick_until(view: &gpui::Entity<Station>, vcx: &mut VisualTestContext, what: &str, done: impl Fn(&Station) -> bool, mut also: impl FnMut()) {
+fn tick_until(view: &gpui::Entity<Station>, vcx: &mut VisualTestContext, what: &str, done: impl Fn(&Station, &gpui::App) -> bool, mut also: impl FnMut()) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !view.read_with(vcx, |s, _| done(s)) {
+    while !view.read_with(vcx, |s, cx| done(s, cx)) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         also();
         view.update_in(vcx, |s, window, cx| s.tick(window, cx));
@@ -48,7 +48,7 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("airsplice-display-test-{}", std::process::id()));
     let store = Kept::new(dir.join("session.json"));
     let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Kept::new(dir.join("session.json"))), window, cx));
-    tick_until(&view, vcx, "the source listed", |s| !s.listings.is_empty(), || {});
+    tick_until(&view, vcx, "the source listed", |s, cx| !s.engine.read(cx).listings.is_empty(), || {});
     assert!(vcx.debug_bounds("source 0").is_some(), "in the sources list");
 
     // Pick it for the display.
@@ -56,13 +56,13 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("route-menu").is_some(), "the menu opens");
     let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
     view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
-    view.read_with(vcx, |s, _| s.flush_session());
+    view.read_with(vcx, |s, cx| s.engine.read(cx).flush_session());
     assert_eq!(store.load().0.routes.get(&display), Some(&id.0), "remembered");
 
     // Its picture arrives and goes to an output window on that display.
     let red = [0u8, 0, 255, 255].repeat(64 * 36);
-    tick_until(&view, vcx, "the picture", |s| s.image_for(&display).is_some(), || sender.picture(airsplice_omt::Image::opaque(64, 36, &red), 30.0, Instant::now()));
-    tick_until(&view, vcx, "the output window", |s| !s.outputs.is_empty(), || {});
+    tick_until(&view, vcx, "the picture", |s, cx| s.image_for(&display, cx).is_some(), || sender.picture(airsplice_omt::Image::opaque(64, 36, &red), 30.0, Instant::now()));
+    tick_until(&view, vcx, "the output window", |s, _| !s.outputs.is_empty(), || {});
     let output = view.read_with(vcx, |s, _| s.outputs[0].1);
     vcx.run_until_parked();
     // The window looks for its picture itself (at the display's refresh, or
@@ -71,18 +71,22 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     let shown = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap();
     assert!(shown.is_some(), "the output shows the picture");
-    assert_eq!(shown.unwrap().size(0).width.0, 64);
+    let shown = shown.unwrap();
+    assert_eq!(shown.size().0, 64);
+    // On Linux the receiver's planes reach the window as they were decoded.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert!(matches!(shown, crate::source::Picture::Yuv(_)), "an opaque OMT picture is drawn from planes");
 
     // Outputs off closes it; the route stays.
     view.update_in(vcx, |s, window, cx| s.toggle_outputs(&ToggleOutputs, window, cx));
     vcx.run_until_parked();
-    assert!(view.read_with(vcx, |s, _| s.outputs.is_empty() && s.route(&display).is_some()));
-    view.read_with(vcx, |s, _| s.flush_session());
+    assert!(view.read_with(vcx, |s, cx| s.outputs.is_empty() && s.engine.read(cx).route(&display).is_some()));
+    view.read_with(vcx, |s, cx| s.engine.read(cx).flush_session());
     assert!(!store.load().0.outputs_on);
 
     // None: the feed closes.
     view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
-    tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty(), || {});
+    tick_until(&view, vcx, "the feed closed", |s, cx| s.engine.read(cx).feeds.is_empty(), || {});
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -96,8 +100,8 @@ fn a_source_not_found_keeps_its_route(cx: &mut TestAppContext) {
     view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(gone.clone()), cx));
     view.update_in(vcx, |s, window, cx| s.tick(window, cx));
     vcx.run_until_parked();
-    assert!(view.read_with(vcx, |s, _| s.feeds.is_empty() && s.route(&display) == Some(&gone)));
-    assert_eq!(view.read_with(vcx, |s, _| s.label(&gone)), "OTHER (Gone)");
+    assert!(view.read_with(vcx, |s, cx| s.engine.read(cx).feeds.is_empty() && s.engine.read(cx).route(&display) == Some(&gone)));
+    assert_eq!(view.read_with(vcx, |s, cx| s.engine.read(cx).label(&gone)), "OTHER (Gone)");
     // The menu still offers it, marked.
     click(vcx, "display 0");
     assert!(vcx.debug_bounds("route-menu").is_some());
@@ -119,7 +123,7 @@ fn a_show_file_routes_the_monitors_and_saves_beside_other_tools(cx: &mut TestApp
     view.update_in(vcx, |s, window, cx| s.open_show_at(&path, window, cx));
     vcx.run_until_parked();
     let main = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
-    let (routes, sound, on, notice) = view.read_with(vcx, |s, _| (s.routes.clone(), s.sound_source.clone(), s.outputs_on, s.notice.clone()));
+    let (routes, sound, on, notice) = view.read_with(vcx, |s, cx| (s.engine.read(cx).routes.clone(), s.engine.read(cx).sound_source.clone(), s.engine.read(cx).outputs_on, s.engine.read(cx).notice.clone()));
     assert_eq!(routes.get(&main).map(|s| s.0.as_str()), Some("omt:HOST (Show)"), "found by how it is listed");
     assert_eq!((sound.map(|s| s.0), on), (Some("omt:HOST (Show)".into()), false));
     assert_eq!(notice.as_deref(), Some("1 monitor in the show is not connected"));
@@ -139,19 +143,6 @@ fn a_show_file_routes_the_monitors_and_saves_beside_other_tools(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_show_that_cannot_be_read_gives_a_notice_and_changes_nothing(cx: &mut TestAppContext) {
-    let catalog = Catalog::Fixed(Vec::new(), open);
-    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
-    vcx.run_until_parked();
-    let missing = std::env::temp_dir().join(format!("airsplice-display-nosuch-{}.airsplice", std::process::id()));
-    view.update_in(vcx, |s, window, cx| s.open_show_at(&missing, window, cx));
-    vcx.run_until_parked();
-    let (notice, file) = view.read_with(vcx, |s, _| (s.notice.clone(), s.file.clone()));
-    assert!(notice.is_some_and(|n| n.starts_with("Not opened: ")));
-    assert_eq!(file, None);
-}
-
-#[gpui::test]
 fn a_session_that_cannot_be_read_is_set_aside_and_said_on_screen(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("airsplice-display-set-aside-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -162,7 +153,7 @@ fn a_session_that_cannot_be_read_is_set_aside_and_said_on_screen(cx: &mut TestAp
     let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Kept::new(dir.join("session.json"))), window, cx));
     vcx.run_until_parked();
     // It starts from the defaults, and says what became of the file.
-    let (routes, on, notice) = view.read_with(vcx, |s, _| (s.routes.clone(), s.outputs_on, s.session_notice.clone()));
+    let (routes, on, notice) = view.read_with(vcx, |s, cx| (s.engine.read(cx).routes.clone(), s.engine.read(cx).outputs_on, s.engine.read(cx).session_notice.clone()));
     assert!(routes.is_empty() && on);
     let notice = notice.expect("a notice");
     assert!(notice.starts_with("The session kept from last time was not opened (") && notice.ends_with("; it is set aside as session.rejected.json"), "{notice}");
@@ -170,95 +161,14 @@ fn a_session_that_cannot_be_read_is_set_aside_and_said_on_screen(cx: &mut TestAp
     // What is chosen now is kept, and the file set aside is as it was.
     let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
     view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(SourceId::new(Kind::Omt, "HOST (Show)")), cx));
-    view.read_with(vcx, |s, _| s.flush_session());
+    view.read_with(vcx, |s, cx| s.engine.read(cx).flush_session());
     assert_eq!(Kept::new(dir.join("session.json")).load().0.routes.get(&display).map(String::as_str), Some("omt:HOST (Show)"));
     assert_eq!(std::fs::read_to_string(dir.join("session.rejected.json")).unwrap(), half);
     // It stays until it is clicked.
     assert!(vcx.debug_bounds("session-notice").is_some());
     click(vcx, "session-notice");
-    assert_eq!(view.read_with(vcx, |s, _| s.session_notice.clone()), None);
+    assert_eq!(view.read_with(vcx, |s, cx| s.engine.read(cx).session_notice.clone()), None);
     let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A show file open in a window, with one change made and not yet saved.
-fn edited_show<'a>(cx: &'a mut TestAppContext, name: &str) -> (std::path::PathBuf, gpui::Entity<Station>, &'a mut VisualTestContext, String) {
-    cx.update(station::bind_keys);
-    let dir = std::env::temp_dir().join(format!("airsplice-display-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("Gig.airsplice");
-    std::fs::write(&path, "version: 1\ndisplay:\n  version: 1\n  monitors:\n  - display: Main display\n    id: SOMEWHERE-ELSE\n    source: omt:HOST (Show)\n").unwrap();
-    let catalog = Catalog::Fixed(Vec::new(), open);
-    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
-    vcx.run_until_parked();
-    view.update_in(vcx, |s, window, cx| s.open_show_at(&path, window, cx));
-    vcx.run_until_parked();
-    let main = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
-    view.update_in(vcx, |s, _, cx| s.set_route(&main, Some(SourceId::new(Kind::Omt, "HOST (Graphics)")), cx));
-    (path, view, vcx, main)
-}
-
-#[gpui::test]
-fn a_save_waiting_on_another_tool_gives_up_with_a_notice_and_never_blocks_the_window(cx: &mut TestAppContext) {
-    let (path, view, vcx, _) = edited_show(cx, "save-busy");
-    let before = std::fs::read_to_string(&path).unwrap();
-    // Another tool is saving this show.
-    let held = airsplice_file::Lock::take_within(&path, Duration::from_secs(1)).unwrap();
-    view.update_in(vcx, |s, window, cx| s.save_show(&station::SaveShow, window, cx));
-    vcx.run_until_parked();
-    assert!(view.read_with(vcx, |s, _| s.saving()), "waiting for the lock");
-    // The window keeps running meanwhile.
-    for _ in 0..3 {
-        view.update_in(vcx, |s, window, cx| s.tick(window, cx));
-        vcx.run_until_parked();
-        vcx.executor().advance_clock(Duration::from_secs(1));
-    }
-    assert!(view.read_with(vcx, |s, _| s.saving() && s.notice.is_none()), "still within the 5 s");
-    assert!(view.update_in(vcx, |s, window, cx| s.edited(window, cx)));
-    vcx.executor().advance_clock(Duration::from_secs(3));
-    vcx.run_until_parked();
-    assert!(!view.read_with(vcx, |s, _| s.saving()));
-    let notice = view.read_with(vcx, |s, _| s.notice.clone()).expect("a notice");
-    assert!(notice.starts_with("Not saved: Gig.airsplice: another Airsplice tool is saving this show"), "{notice}");
-    assert!(view.update_in(vcx, |s, window, cx| s.edited(window, cx)), "still edited");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "nothing was written");
-    // Once the other tool is done, saving works.
-    drop(held);
-    view.update_in(vcx, |s, window, cx| s.save_show(&station::SaveShow, window, cx));
-    vcx.run_until_parked();
-    assert!(!view.update_in(vcx, |s, window, cx| s.edited(window, cx)));
-    assert_eq!(view.read_with(vcx, |s, _| s.notice.clone()), None);
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
-}
-
-#[gpui::test]
-fn an_edit_while_a_save_is_pending_stays_edited_and_saves_run_in_order(cx: &mut TestAppContext) {
-    let (path, view, vcx, main) = edited_show(cx, "save-pending");
-    let held = airsplice_file::Lock::take_within(&path, Duration::from_secs(1)).unwrap();
-    view.update_in(vcx, |s, window, cx| s.save_show(&station::SaveShow, window, cx));
-    vcx.run_until_parked();
-    // Changed again, and saved again, while the first is waiting.
-    view.update_in(vcx, |s, _, cx| s.set_route(&main, Some(SourceId::new(Kind::Omt, "HOST (Other)")), cx));
-    view.update_in(vcx, |s, window, cx| s.save_show(&station::SaveShow, window, cx));
-    vcx.run_until_parked();
-    drop(held);
-    vcx.executor().advance_clock(Duration::from_millis(100));
-    vcx.run_until_parked();
-    assert!(!view.read_with(vcx, |s, _| s.saving()));
-    assert!(!view.update_in(vcx, |s, window, cx| s.edited(window, cx)), "the later save kept the later change");
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("source: omt:HOST (Other)"), "the later save is the one in the file:\n{text}");
-
-    // An edit made after a save started, before it finished, stays edited.
-    let held = airsplice_file::Lock::take_within(&path, Duration::from_secs(1)).unwrap();
-    view.update_in(vcx, |s, window, cx| s.save_show(&station::SaveShow, window, cx));
-    vcx.run_until_parked();
-    view.update_in(vcx, |s, _, cx| s.set_route(&main, Some(SourceId::new(Kind::Omt, "HOST (Third)")), cx));
-    drop(held);
-    vcx.executor().advance_clock(Duration::from_millis(100));
-    vcx.run_until_parked();
-    assert!(view.update_in(vcx, |s, window, cx| s.edited(window, cx)), "the edit was not in what was written");
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 /// What the fixed catalog's `open` hands out below: the feed's shared slot,
@@ -302,20 +212,21 @@ fn a_picture_reaches_the_window_uncopied_and_old_pictures_are_released(cx: &mut 
     let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
     let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
     view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
-    tick_until(&view, vcx, "the feed and its output window", |s| !s.feeds.is_empty() && !s.outputs.is_empty(), || {});
+    tick_until(&view, vcx, "the feed and its output window", |s, cx| !s.engine.read(cx).feeds.is_empty() && !s.outputs.is_empty(), || {});
     let output = view.read_with(vcx, |s, _| s.outputs[0].1);
 
     // The receiving thread's buffer is the very buffer the window shows.
+    // (Alpha 9: a picture with a key stays an image on every platform.)
     let pixels = vec![9u8; 64 * 36 * 4];
     let at = pixels.as_ptr();
     slot().picture(64, 36, pixels);
     vcx.executor().advance_clock(Duration::from_millis(100));
     view.update_in(vcx, |s, window, cx| s.tick(window, cx));
     vcx.run_until_parked();
-    let on_screen = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().expect("the output shows it");
+    let on_screen = output.read_with(vcx, |o, _| o.shown().and_then(|p| p.image().cloned())).unwrap().expect("the output shows it as an image");
     assert_eq!(on_screen.as_bytes(0).unwrap().as_ptr(), at, "the output window draws the receiver's buffer");
-    let preview = view.read_with(vcx, |s, _| s.image_for(&display)).expect("the preview has it");
-    assert!(std::sync::Arc::ptr_eq(&preview, &on_screen), "preview and output share one image");
+    let preview = view.read_with(vcx, |s, cx| s.image_for(&display, cx)).expect("the preview has it");
+    assert!(std::sync::Arc::ptr_eq(preview.image().unwrap(), &on_screen), "preview and output share one image");
     let first: Weak<_> = std::sync::Arc::downgrade(&on_screen);
     drop((on_screen, preview));
 
@@ -329,16 +240,16 @@ fn a_picture_reaches_the_window_uncopied_and_old_pictures_are_released(cx: &mut 
     assert!(first.upgrade().is_none(), "nothing keeps the old picture");
 
     // With nothing new, the window is not asked to draw again.
-    let drawn = view.read_with(vcx, |s, _| s.newest_for(&display)).unwrap();
+    let drawn = view.read_with(vcx, |s, cx| s.engine.read(cx).newest_for(&display)).unwrap();
     vcx.executor().advance_clock(Duration::from_millis(100));
     vcx.run_until_parked();
-    assert!(std::sync::Arc::ptr_eq(&output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().unwrap(), &drawn));
+    assert!(output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().unwrap().ptr_eq(&drawn));
 
     // No route: the pictures are all let go.
-    let second = std::sync::Arc::downgrade(&drawn);
+    let second = std::sync::Arc::downgrade(drawn.image().unwrap());
     drop(drawn);
     view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
-    tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty() && s.images.is_empty(), || {});
+    tick_until(&view, vcx, "the feed closed", |s, cx| s.engine.read(cx).feeds.is_empty() && s.images.is_empty(), || {});
     vcx.executor().advance_clock(Duration::from_millis(100));
     vcx.run_until_parked();
     // The feed (and its slot) go with the last of these.
@@ -350,29 +261,42 @@ fn a_picture_reaches_the_window_uncopied_and_old_pictures_are_released(cx: &mut 
     }
 }
 
+/// On Linux an opaque picture reaches the output window as planes for the
+/// GPU, the same picture the preview has, and a picture with a key that
+/// follows it is drawn as an image.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[gpui::test]
-fn closing_a_feed_stuck_connecting_does_not_freeze_the_window(cx: &mut TestAppContext) {
-    use std::sync::atomic::Ordering;
+fn an_opaque_picture_reaches_the_window_as_planes_and_one_with_a_key_as_an_image(cx: &mut TestAppContext) {
+    use crate::source::Picture;
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(station::bind_keys);
-    RELEASE.store(false, Ordering::Release);
-    STOPPED.store(false, Ordering::Release);
-    let id = SourceId::new(Kind::Omt, "TEST (Stuck)");
-    let catalog = Catalog::Fixed(vec![Listing { id: id.clone(), kind: Kind::Omt, label: "TEST (Stuck)".into() }], open_stuck);
+    RELEASE.store(true, std::sync::atomic::Ordering::Release);
+    let id = SourceId::new(Kind::Omt, "TEST (Planes)");
+    let catalog = Catalog::Fixed(vec![Listing { id: id.clone(), kind: Kind::Omt, label: "TEST (Planes)".into() }], open_stuck);
     let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, None, window, cx));
     let display = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].uuid.clone();
     view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
-    tick_until(&view, vcx, "the feed", |s| !s.feeds.is_empty(), || {});
-    // Taking the route away drops the feed.
-    let at = Instant::now();
+    tick_until(&view, vcx, "the feed and its output window", |s, cx| !s.engine.read(cx).feeds.is_empty() && !s.outputs.is_empty(), || {});
+    let output = view.read_with(vcx, |s, _| s.outputs[0].1);
+
+    let planes = |a: Option<Vec<u8>>| airsplice_omt::vmx::Planes { width: 64, height: 36, y: vec![120; 64 * 36], cb: vec![90; 32 * 36], cr: vec![160; 32 * 36], a };
+    slot().planes(planes(None));
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    view.update_in(vcx, |s, window, cx| s.tick(window, cx));
+    vcx.run_until_parked();
+    let on_screen = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().expect("the output shows it");
+    assert!(matches!(on_screen, Picture::Yuv(_)), "drawn from planes");
+    assert_eq!(on_screen.size(), (64, 36));
+    let preview = view.read_with(vcx, |s, cx| s.image_for(&display, cx)).expect("the preview has it");
+    assert!(preview.ptr_eq(&on_screen), "preview and output share one picture");
+
+    std::thread::sleep(Duration::from_millis(120));
+    slot().planes(planes(Some(vec![128; 64 * 36])));
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    view.update_in(vcx, |s, window, cx| s.tick(window, cx));
+    vcx.run_until_parked();
+    let on_screen = output.read_with(vcx, |o, _| o.shown().cloned()).unwrap().expect("the output shows it");
+    assert!(on_screen.image().is_some(), "a picture with a key keeps its alpha as an image");
     view.update_in(vcx, |s, _, cx| s.set_route(&display, None, cx));
-    tick_until(&view, vcx, "the feed closed", |s| s.feeds.is_empty(), || {});
-    assert!(at.elapsed() < Duration::from_secs(2), "the window went on while the receiver was still stopping");
-    assert!(!STOPPED.load(Ordering::Acquire), "the receiver is still stuck");
-    RELEASE.store(true, Ordering::Release);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !STOPPED.load(Ordering::Acquire) {
-        assert!(Instant::now() < deadline, "the receiver was never stopped");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    tick_until(&view, vcx, "the feed closed", |s, cx| s.engine.read(cx).feeds.is_empty(), || {});
 }

@@ -2,8 +2,10 @@
 
 See [architecture.md](architecture.md) for how the code is laid out.
 
-The protocol crates are in [airsplice-common](https://github.com/airsplice/common), which Cargo fetches
-by the tag in `Cargo.toml`. Nothing needs checking out beside this
+The protocol crates, the packaging code (`airsplice-package`, which
+`xtask` calls) and the patched GPUI are in
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches
+by the branch or tag in `Cargo.toml`. Nothing needs checking out beside this
 repository to build. That repository's README says how to change a crate
 there and this tool together.
 
@@ -32,9 +34,11 @@ The Rust version in `rust-toolchain.toml` should match the one in that
 repository's `xtask/linux.Dockerfile`. Without the image, `cargo test` and
 `cargo clippy` work on any Linux with GPUI's usual system libraries.
 
-`xattr`, which GPUI pulls in, no longer builds on Linux with current libc;
-`[patch.crates-io]` uses airsplice-common's patched copy
-(`vendor/xattr`).
+`[patch.crates-io]` takes three crates from airsplice-common's `vendor`
+folder: GPUI, patched to draw 4:2:0 video on the GPU on Linux (see
+`vendor/gpui/PATCHED.md` there), `blade-graphics`, which that GPUI needs,
+and `xattr`, which GPUI pulls in and which no longer builds on Linux with
+current libc. Every Airsplice tool is built on the same patched GPUI.
 
 ## Icons and packages
 
@@ -65,12 +69,24 @@ A change to the shared crates runs airsplice-common's gates too.
 
 ## What the tests cover
 
-- Models without a window: source ids, feeds, the output plan, the sound
-  queue (start delay, resampling, trimming), the session.
+- Models without a window: source ids, feeds, OMT's planes made into
+  4:2:0 for the GPU (sizes, rows, chroma, the colour matrix against the
+  CPU conversion, alpha), the output plan,
+  the sound queue (start delay, resampling, trimming), the device opened
+  on its own thread, the session.
+- The engine on GPUI's test platform with no window
+  (`src/engine/tests.rs`): routes opening and closing feeds as sources
+  come and go, a feed stuck connecting closing without holding it up, a
+  sound device slow to open, audio devices slow to list, the session kept and read back, read off
+  the UI thread at launch and set aside when it cannot be read, a show
+  opened and saved, saves waiting on another tool and running in order.
 - The window, on GPUI's test platform (`src/ui/tests.rs`): a real OMT
   sender on a test port as the source, picked for the test display; its
-  picture reaching the output window as the very buffer the receiver made, and the old picture being freed; a feed stuck connecting closing without holding up the window; the route saved; the outputs switch;
-  a source that is not found keeping its route.
+  picture reaching the output window as the very buffer the receiver made
+  (or, on Linux, as planes when it is opaque), and the old picture being
+  freed; the outputs switch; a source that is not found offered in the
+  menu; a show file opened and saved with the keyboard; the notice about
+  a session set aside.
 - The protocols are tested in their crates in airsplice-common, including
   the Syphon client against the server (`crates/syphon/tests/protocol.rs`)
   and the OMT receiver against the sender.

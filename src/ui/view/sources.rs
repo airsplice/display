@@ -9,9 +9,10 @@ use super::super::theme::Theme;
 use super::super::widgets::{heading, icon, one_line};
 
 impl Station {
-    pub(super) fn render_sources(&self, _cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.listings.iter().enumerate().map(|(i, l)| {
-            let receiving = self.feeds.get(&l.id).is_some_and(|f| f.connected());
+    pub(super) fn render_sources(&self, cx: &mut Context<Self>) -> AnyElement {
+        let engine = self.engine.read(cx);
+        let rows = engine.listings.iter().enumerate().map(|(i, l)| {
+            let receiving = engine.feeds.get(&l.id).is_some_and(|f| f.connected());
             let selector = format!("source {i}");
             div()
                 .id(("source", i))
@@ -34,8 +35,8 @@ impl Station {
             .bg(Theme::panel_bg())
             .border_r_1()
             .border_color(Theme::border())
-            .child(div().px(px(12.)).pt(px(12.)).pb(px(6.)).child(heading(format!("SOURCES  {}", self.listings.len()))))
-            .child(if self.listings.is_empty() {
+            .child(div().px(px(12.)).pt(px(12.)).pb(px(6.)).child(heading(format!("SOURCES  {}", engine.listings.len()))))
+            .child(if engine.listings.is_empty() {
                 div()
                     .flex_1()
                     .flex()

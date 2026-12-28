@@ -1,7 +1,6 @@
 //! Packaging tasks that need more than cargo, run as `cargo xtask <task>`.
 
-mod package;
-
+use airsplice_package as package;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -22,8 +21,6 @@ const APP: package::App = package::App {
     categories: "AudioVideo;Video;",
     opens_files: false,
 };
-
-type Result<T = ()> = std::result::Result<T, String>;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

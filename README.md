@@ -57,7 +57,9 @@ device. It plays a little behind arrival, about 60 ms, to ride out the
 network, and never more than a quarter of a second behind.
 
 What you choose is kept between launches in `airsplice-display/session.json`
-in the platform's config folder. If that file cannot be read, or a newer
+in the platform's config folder. It is read just after the window opens;
+anything you choose before it has been read wins over it. If that file
+cannot be read, or a newer
 version of the app wrote it, it is not used and not written over: it is
 renamed `session.rejected.json` beside it (`session.rejected-2.json` if that
 name is taken), the app starts with nothing chosen, and a line above the

@@ -231,16 +231,76 @@ impl Input {
     }
 }
 
-/// A playing audio device.
+/// What opens a device, called on the device's own thread: what must stay
+/// alive on that thread while it plays (the cpal stream), and where the
+/// sound goes. Tests give one that opens no device.
+pub type Opener = fn(Option<&str>) -> Result<(Box<dyn std::any::Any>, Input)>;
+
+/// How opening a device went, so far.
+#[derive(Clone)]
+pub enum Opening {
+    Pending,
+    Open(Input),
+    Failed(String),
+}
+
+/// An audio device opened, and kept open, on a thread of its own. Opening
+/// one can take a noticeable time and a cpal stream cannot be moved between
+/// threads, so the UI thread only starts it and later asks how it went.
+/// Dropping it closes the device on that thread too.
 pub struct Sound {
-    _stream: Stream,
-    input: Input,
+    outcome: std::sync::mpsc::Receiver<std::result::Result<Input, String>>,
+    state: Opening,
+    /// Dropped with this: the device's thread then closes the device.
+    _close: std::sync::mpsc::Sender<()>,
+}
+
+impl Sound {
+    /// Start opening the device with stable id `device` (the system default
+    /// when `None` or not connected) with `opener`. Returns at once.
+    pub fn open(device: Option<String>, opener: Opener) -> Sound {
+        let (tx, outcome) = std::sync::mpsc::channel();
+        let (close, closed) = std::sync::mpsc::channel::<()>();
+        let started = std::thread::Builder::new().name("sound-device".into()).spawn(move || match opener(device.as_deref()) {
+            Ok((stream, input)) => {
+                let _ = tx.send(Ok(input));
+                // Until the `Sound` is dropped.
+                let _ = closed.recv();
+                drop(stream);
+            }
+            Err(e) => {
+                let _ = tx.send(Err(format!("{e:#}")));
+            }
+        });
+        let state = match started {
+            Ok(_) => Opening::Pending,
+            Err(e) => Opening::Failed(format!("starting the sound thread: {e}")),
+        };
+        Sound { outcome, state, _close: close }
+    }
+
+    /// How opening went: pending until the device's thread has said.
+    pub fn poll(&mut self) -> Opening {
+        if matches!(self.state, Opening::Pending) {
+            match self.outcome.try_recv() {
+                Ok(Ok(input)) => self.state = Opening::Open(input),
+                Ok(Err(e)) => self.state = Opening::Failed(e),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.state = Opening::Failed("the sound thread stopped".into()),
+            }
+        }
+        self.state.clone()
+    }
+
+    /// Still opening.
+    pub fn pending(&self) -> bool {
+        matches!(self.state, Opening::Pending)
+    }
 }
 
 /// When to try opening a device again after it failed: soon at first, then
-/// less often, up to [`Backoff::MAX`]. Opening happens on the UI thread
-/// (a cpal stream cannot be moved between threads), so a device that keeps
-/// failing must not be tried at every listing pass.
+/// less often, up to [`Backoff::MAX`], so a device that keeps failing is
+/// not opened again at every listing pass.
 #[derive(Default)]
 pub struct Backoff {
     failures: u32,
@@ -291,33 +351,35 @@ pub fn devices() -> Vec<Device> {
     out
 }
 
-impl Sound {
-    /// Open the device with stable id `device` (the system default when
-    /// `None` or not connected).
-    pub fn open(device: Option<&str>) -> Result<Sound> {
-        let host = cpal::default_host();
-        let chosen = device.and_then(|want| host.output_devices().ok()?.find(|d| d.id().is_ok_and(|id| id.to_string() == want)));
-        let device = match chosen {
-            Some(d) => d,
-            None => host.default_output_device().context("no audio output")?,
-        };
-        let supported = device.default_output_config().context("querying the audio output")?;
-        let format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        let (pusher, puller) = pipe(config.sample_rate);
-        let stream = match format {
-            SampleFormat::F32 => build::<f32>(&device, &config, puller),
-            SampleFormat::I16 => build::<i16>(&device, &config, puller),
-            SampleFormat::I32 => build::<i32>(&device, &config, puller),
-            SampleFormat::U16 => build::<u16>(&device, &config, puller),
-            other => Err(anyhow!("unsupported audio format {other:?}")),
-        }?;
-        stream.play().context("starting audio output")?;
-        Ok(Sound { _stream: stream, input: Input(Arc::new(Mutex::new(pusher))) })
-    }
+/// Open the device with stable id `device` (the system default when `None`
+/// or not connected) and start it playing: the app's [`Opener`].
+pub fn open_device(device: Option<&str>) -> Result<(Box<dyn std::any::Any>, Input)> {
+    let host = cpal::default_host();
+    let chosen = device.and_then(|want| host.output_devices().ok()?.find(|d| d.id().is_ok_and(|id| id.to_string() == want)));
+    let device = match chosen {
+        Some(d) => d,
+        None => host.default_output_device().context("no audio output")?,
+    };
+    let supported = device.default_output_config().context("querying the audio output")?;
+    let format = supported.sample_format();
+    let config: StreamConfig = supported.into();
+    let (pusher, puller) = pipe(config.sample_rate);
+    let stream = match format {
+        SampleFormat::F32 => build::<f32>(&device, &config, puller),
+        SampleFormat::I16 => build::<i16>(&device, &config, puller),
+        SampleFormat::I32 => build::<i32>(&device, &config, puller),
+        SampleFormat::U16 => build::<u16>(&device, &config, puller),
+        other => Err(anyhow!("unsupported audio format {other:?}")),
+    }?;
+    stream.play().context("starting audio output")?;
+    Ok((Box::new(stream), Input(Arc::new(Mutex::new(pusher)))))
+}
 
-    pub fn input(&self) -> Input {
-        self.input.clone()
+impl Input {
+    /// Where sound goes when no device plays it, for tests.
+    #[cfg(test)]
+    pub(crate) fn unplayed() -> Input {
+        Input(Arc::new(Mutex::new(pipe(48_000).0)))
     }
 }
 
@@ -391,6 +453,54 @@ mod tests {
         assert!(!b.due(t0 + Duration::from_secs(29)) && b.due(t0 + Duration::from_secs(30)), "never longer than 30 s");
         b.reset();
         assert!(b.due(t0), "a changed device or source tries at once");
+    }
+
+    /// The thread the test opener's stream was dropped on.
+    static CLOSED_ON: Mutex<Option<String>> = Mutex::new(None);
+
+    struct Held;
+    impl Drop for Held {
+        fn drop(&mut self) {
+            *CLOSED_ON.lock().unwrap() = std::thread::current().name().map(str::to_string);
+        }
+    }
+
+    fn slow_open(device: Option<&str>) -> Result<(Box<dyn std::any::Any>, Input)> {
+        std::thread::sleep(Duration::from_millis(300));
+        match device {
+            Some("broken") => Err(anyhow!("no such device")),
+            _ => Ok((Box::new(Held), Input::unplayed())),
+        }
+    }
+
+    fn wait(sound: &mut Sound) -> Opening {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while sound.pending() {
+            assert!(Instant::now() < deadline, "opening never finished");
+            sound.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sound.poll()
+    }
+
+    #[test]
+    fn a_device_opens_and_closes_on_its_own_thread_without_making_the_caller_wait() {
+        let at = Instant::now();
+        let mut sound = Sound::open(None, slow_open);
+        assert!(at.elapsed() < Duration::from_millis(200), "returned before the device was open");
+        assert!(matches!(sound.poll(), Opening::Pending));
+        assert!(matches!(wait(&mut sound), Opening::Open(_)));
+        assert!(CLOSED_ON.lock().unwrap().is_none(), "kept open");
+        drop(sound);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while CLOSED_ON.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the device was never closed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(CLOSED_ON.lock().unwrap().as_deref(), Some("sound-device"), "closed on the thread that opened it");
+
+        let mut broken = Sound::open(Some("broken".into()), slow_open);
+        assert!(matches!(wait(&mut broken), Opening::Failed(e) if e == "no such device"));
     }
 
     #[test]
