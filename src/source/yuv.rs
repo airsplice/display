@@ -1,6 +1,6 @@
 //! OMT pictures as 4:2:0 planes, for GPUI to convert to RGB on the GPU.
 //!
-//! On Linux, airsplice-common's GPUI draws a `YuvImage` (a luma plane and
+//! On Linux and Windows, airsplice-common's GPUI draws a `YuvImage` (a luma plane and
 //! an interleaved chroma plane) into textures it keeps and reuses while
 //! the pictures keep their size, at 1.5 bytes a pixel. An image is uploaded
 //! as BGRA, 4 bytes a pixel, into a new texture each time. So the OMT

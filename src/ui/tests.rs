@@ -74,7 +74,7 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
     let shown = shown.unwrap();
     assert_eq!(shown.size().0, 64);
     // On Linux the receiver's planes reach the window as they were decoded.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
     assert!(matches!(shown, crate::source::Picture::Yuv(_)), "an opaque OMT picture is drawn from planes");
 
     // Outputs off closes it; the route stays.
@@ -264,7 +264,7 @@ fn a_picture_reaches_the_window_uncopied_and_old_pictures_are_released(cx: &mut 
 /// On Linux an opaque picture reaches the output window as planes for the
 /// GPU, the same picture the preview has, and a picture with a key that
 /// follows it is drawn as an image.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
 #[gpui::test]
 fn an_opaque_picture_reaches_the_window_as_planes_and_one_with_a_key_as_an_image(cx: &mut TestAppContext) {
     use crate::source::Picture;
