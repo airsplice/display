@@ -2,13 +2,13 @@
 //! its picture is placed on it.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, MouseButton, div, px, rgb};
+use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, div, px, rgb};
 
 use super::super::icons::Icon;
 use super::super::picture;
-use super::super::station::{Menu, Screen, Station};
+use super::super::station::{Menu, Screen, Station, Value};
 use super::super::theme::Theme;
-use super::super::widgets::{bounds_probe, heading, icon, mono, one_line, pill};
+use super::super::widgets::{bounds_probe, field, heading, icon, one_line, pill};
 use crate::adjust::{Adjust, Fit, Turn};
 use crate::source::Picture;
 use super::{chooser, menu_list};
@@ -18,6 +18,8 @@ use super::{chooser, menu_list};
 /// its edge can still be seen and taken hold of.
 const PREVIEW: (f32, f32) = (318., 180.);
 const MARGIN: f32 = 22.;
+/// The width of a row's label in the adjustment.
+const LABEL: f32 = 68.;
 /// The size of a corner's handle.
 const HANDLE: f32 = 12.;
 
@@ -27,55 +29,42 @@ fn display_box(pixels: (f32, f32), room: (f32, f32)) -> (f32, f32) {
     if shape > room.0 / room.1 { (room.0, room.0 / shape) } else { (room.1 * shape, room.1) }
 }
 
-/// A number with a button either side to step it.
-fn stepper(id: &'static str, label: &'static str, value: String, step: impl Fn(f32, &mut Station, &mut Context<Station>) + Clone + 'static, cx: &Context<Station>) -> gpui::Div {
-    let (less, more) = (step.clone(), step);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .child(div().w(px(52.)).text_xs().text_color(Theme::text_muted()).child(label))
-        .child(pill((id, 0usize), "−", false).debug_selector(move || format!("{id}-less")).on_click(cx.listener(move |this, _, _, cx| less(-1.0, this, cx))))
-        .child(mono(value).debug_selector(move || format!("{id}-value")).w(px(52.)).text_xs().text_color(Theme::text()).flex().justify_center())
-        .child(pill((id, 1usize), "+", false).debug_selector(move || format!("{id}-more")).on_click(cx.listener(move |this, _, _, cx| more(1.0, this, cx))))
-}
-
 /// A row of the adjustment: what it is, then its choices.
 fn row(label: &'static str) -> gpui::Div {
-    div().flex().items_center().gap(px(4.)).child(div().w(px(52.)).flex_none().text_xs().text_color(Theme::text_muted()).child(label))
+    div().flex().items_center().gap(px(4.)).child(div().w(px(LABEL)).flex_none().text_xs().text_color(Theme::text_muted()).child(label))
 }
 
 impl Station {
-    /// The size of the picture the display being adjusted shows; the
-    /// display's own while it shows none.
-    pub(in crate::ui) fn adjusted_picture_size(&self, cx: &Context<Self>) -> (f32, f32) {
-        let Some(uuid) = &self.adjusting else { return (16.0, 9.0) };
-        self.image_for(uuid, cx).map(|p| p.size()).map_or((16.0, 9.0), |(w, h)| (w as f32, h as f32))
-    }
-
     /// The display as a box of its own shape, the picture placed in it as
-    /// on the display itself; while it is being adjusted, with a handle
-    /// on each corner of the picture's frame.
+    /// on the display itself; while it is being adjusted, the picture can
+    /// be dragged about in it, and there is a handle on each corner of
+    /// the picture's frame. A corner beyond the room the card has keeps
+    /// its handle at the room's edge.
     fn render_preview(&self, s: &Screen, picture: Option<&Picture>, placeholder: AnyElement, adjust: &Adjust, adjusting: bool, cx: &Context<Self>) -> gpui::Div {
         let margin = if adjusting { MARGIN } else { 0.0 };
         let (width, height) = display_box(s.pixels, (PREVIEW.0 - 2.0 * margin, PREVIEW.1 - 2.0 * margin));
         let handles = adjusting.then(|| {
             let size = picture.map_or(s.pixels, |p| (p.size().0 as f32, p.size().1 as f32));
             adjust.frame(size, (width, height)).into_iter().enumerate().map(|(corner, [x, y])| {
-                let chosen = self.corner == Some(corner);
+                let (x, y) = (x - HANDLE / 2.0, y - HANDLE / 2.0);
+                let chosen = self.chosen[corner];
                 div()
                     .id(("corner", corner))
                     .debug_selector(move || format!("corner {corner}"))
                     .absolute()
-                    .left(px(x - HANDLE / 2.0))
-                    .top(px(y - HANDLE / 2.0))
+                    .left(px(x.clamp(-margin, width + margin - HANDLE)))
+                    .top(px(y.clamp(-margin, height + margin - HANDLE)))
                     .size(px(HANDLE))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(0x000000))
                     .bg(if chosen { Theme::accent() } else { Theme::text() })
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.grab_corner(corner, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        // Not also a hold of the picture under it.
+                        cx.stop_propagation();
+                        this.grab_corner(corner, event.modifiers.shift, event.position, cx);
+                    }))
             })
         });
         let preview = self.preview.clone();
@@ -84,7 +73,10 @@ impl Station {
                 .relative()
                 .w(px(width))
                 .h(px(height))
-                .when(adjusting, |el| el.child(bounds_probe(preview)))
+                .when(adjusting, |el| {
+                    el.child(bounds_probe(preview)).cursor_move().on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.grab_picture(event.position, cx)))
+                })
+                .debug_selector(|| "preview".into())
                 .child(
                     div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().bg(rgb(0x000000)).overflow_hidden().child(match picture {
                         Some(p) => picture::element(p, adjust),
@@ -97,12 +89,32 @@ impl Station {
 
     /// The open adjustment: how the display's picture is placed on it.
     fn render_adjustment(&self, uuid: &str, adjust: &Adjust, cx: &Context<Self>) -> gpui::Div {
-        let percent = |v: f32| format!("{:.0}%", v * 100.0);
-        let signed = |v: f32| format!("{:+.1}%", v * 100.0);
-        let set = |uuid: &str, change: fn(&mut Adjust, f32)| {
-            let uuid = uuid.to_string();
-            move |by: f32, this: &mut Station, cx: &mut Context<Station>| this.adjust_with(&uuid, |a| change(a, by), cx)
+        // A number in a box to type in, with a button either side to
+        // step it.
+        let stepper = |value: Value| {
+            let (text, typing, refused) = self.value_shown(value, adjust);
+            let name = value.label().to_lowercase().replace(' ', "-");
+            let (less, more, shown) = (format!("{name}-less"), format!("{name}-more"), format!("{name}-value"));
+            let step = |by: f32| {
+                let uuid = uuid.to_string();
+                cx.listener(move |this: &mut Station, _: &gpui::ClickEvent, _, cx| {
+                    this.commit_typing(cx);
+                    let chosen = this.chosen;
+                    this.adjust_with(&uuid, |a| value.stepped(a, chosen, by), cx);
+                })
+            };
+            row(value.label())
+                .child(pill((value.label(), 0usize), "−", false).debug_selector(move || less.clone()).on_click(step(-1.0)))
+                .child(
+                    field((value.label(), 2usize), &text, "differ", typing, refused)
+                        .debug_selector(move || shown.clone())
+                        .w(px(64.))
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, _, cx| this.type_into(value, cx))),
+                )
+                .child(pill((value.label(), 1usize), "+", false).debug_selector(move || more.clone()).on_click(step(1.0)))
         };
+        let some_chosen = self.chosen != [false; 4];
         let fits = Fit::ALL.into_iter().map(|fit| {
             let uuid = uuid.to_string();
             pill(("fit", fit as usize), fit.label(), adjust.fit == fit)
@@ -132,18 +144,16 @@ impl Station {
                     .child(pill("mirror", "Left to right", adjust.mirror).debug_selector(|| "mirror".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&mirror, |a| a.mirror = !a.mirror, cx))))
                     .child(pill("flip", "Top to bottom", adjust.flip).debug_selector(|| "flip".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&flip, |a| a.flip = !a.flip, cx)))),
             )
-            .child(stepper("zoom", "Zoom", percent(adjust.zoom), set(uuid, |a, by| a.zoom = ((a.zoom + by * 0.01) * 100.0).round() / 100.0), cx))
-            .child(stepper("width", "Width", percent(adjust.width), set(uuid, |a, by| a.width = ((a.width + by * 0.01) * 100.0).round() / 100.0), cx))
-            .child(stepper("height", "Height", percent(adjust.height), set(uuid, |a, by| a.height = ((a.height + by * 0.01) * 100.0).round() / 100.0), cx))
-            .child(stepper("across", "Across", signed(adjust.x), set(uuid, |a, by| a.x = ((a.x + by * 0.005) * 1000.0).round() / 1000.0), cx))
-            .child(stepper("down", "Down", signed(adjust.y), set(uuid, |a, by| a.y = ((a.y + by * 0.005) * 1000.0).round() / 1000.0), cx))
+            .children([Value::Zoom, Value::Width, Value::Height, Value::Across, Value::Down].map(&stepper))
             .child(
                 row("Corners")
-                    .child(div().flex_1().min_w_0().text_xs().text_color(Theme::text_placeholder()).child(if self.corner.is_some() { "Arrow keys move the corner; Shift moves it further" } else { "Drag a corner in the preview" }))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(Theme::text_placeholder()).child(if some_chosen { "Arrow keys move the chosen; Shift-drag a corner to size" } else { "Drag the picture or a corner. Shift-drag a corner to size; Shift-click to choose several" }))
                     .when(pulled, |el| {
                         el.child(pill("corners-square", "Square", false).debug_selector(|| "corners-square".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&pinned, |a| a.corners = Default::default(), cx))))
                     }),
             )
+            // How far the chosen corners are pulled, to type or step.
+            .when(some_chosen, |el| el.children([Value::CornerAcross, Value::CornerDown].map(&stepper)))
             .when(!adjust.is_default(), |el| {
                 el.child(div().flex().justify_end().child(pill("adjust-reset", "Reset", false).debug_selector(|| "adjust-reset".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&reset, |a| *a = Adjust::default(), cx)))))
             })
