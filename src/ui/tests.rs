@@ -91,6 +91,92 @@ fn a_display_shows_the_source_chosen_for_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_display_is_adjusted_from_its_card_and_the_output_follows(cx: &mut TestAppContext) {
+    use crate::adjust::{Adjust, Fit};
+    cx.update(station::bind_keys);
+    let id = SourceId::new(Kind::Omt, "OTHER (Gone)");
+    let catalog = Catalog::Fixed(Vec::new(), |_| None);
+    let dir = std::env::temp_dir().join(format!("airsplice-display-adjust-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Kept::new(dir.join("session.json"));
+    let (view, vcx) = cx.add_window_view(|window, cx| Station::new(catalog, Some(Kept::new(dir.join("session.json"))), window, cx));
+    tick_until(&view, vcx, "the session read", |s, cx| !s.engine.read(cx).loading(), || {});
+    let screen = view.update_in(vcx, |s, window, cx| s.screens(window, cx))[0].clone();
+    let display = screen.uuid.clone();
+    let adjust = |vcx: &mut VisualTestContext| view.read_with(vcx, |s, cx| s.adjust(&display, cx));
+    assert!(vcx.debug_bounds("adjustment").is_none() && adjust(vcx).is_default());
+
+    // The card's button opens the adjustment; each choice is made there.
+    click(vcx, "adjust 0");
+    assert!(vcx.debug_bounds("adjustment").is_some());
+    click(vcx, "fit Fill");
+    click(vcx, "rotate 90");
+    click(vcx, "mirror");
+    click(vcx, "zoom-more");
+    click(vcx, "zoom-more");
+    click(vcx, "height-less");
+    click(vcx, "across-more");
+    let now = adjust(vcx);
+    assert_eq!((now.fit, now.rotate.degrees(), now.mirror, now.flip), (Fit::Fill, 90, true, false));
+    assert_eq!((now.zoom, now.width, now.height, now.x, now.y), (1.02, 1.0, 0.99, 0.005, 0.0));
+
+    // A corner dragged in the preview is pulled by as much of the display
+    // as the pointer moved of the preview.
+    let preview = view.read_with(vcx, |s, _| s.preview.get()).expect("the preview is laid out");
+    let handle = vcx.debug_bounds("corner 2").expect("a handle on each corner").center();
+    vcx.simulate_mouse_down(handle, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let to = handle + gpui::point(preview.size.width * -0.25, preview.size.height * -0.1);
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let pulled = adjust(vcx).corners[2];
+    assert!((pulled[0] + 0.25).abs() < 0.01 && (pulled[1] + 0.1).abs() < 0.01, "{pulled:?}");
+    assert!(view.read_with(vcx, |s, _| s.corner == Some(2) && !s.dragging), "let go, it stays chosen");
+    let moved = vcx.debug_bounds("corner 2").unwrap().center();
+    assert!(f32::from(moved.x - to.x).abs() < 1.5 && f32::from(moved.y - to.y).abs() < 1.5, "the handle is where it was let go");
+
+    // The arrow keys move the chosen corner a little, and further with Shift.
+    vcx.simulate_keystrokes("right down down shift-left");
+    let nudged = adjust(vcx).corners[2];
+    assert!((nudged[0] - (pulled[0] + 0.001 - 0.01)).abs() < 1e-5 && (nudged[1] - (pulled[1] + 0.002)).abs() < 1e-5, "{nudged:?}");
+
+    // It is remembered, and an output window on the display is placed so.
+    view.read_with(vcx, |s, cx| s.engine.read(cx).flush_session());
+    assert_eq!(store.load().0.adjust.get(&display), Some(&adjust(vcx)));
+    view.update_in(vcx, |s, _, cx| s.set_route(&display, Some(id.clone()), cx));
+    tick_until(&view, vcx, "the output window", |s, _| !s.outputs.is_empty(), || {});
+    let output = view.read_with(vcx, |s, _| s.outputs[0].1);
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    vcx.run_until_parked();
+    assert_eq!(output.read_with(vcx, |o, _| o.placed().clone()).unwrap(), adjust(vcx));
+    click(vcx, "flip");
+    vcx.executor().advance_clock(Duration::from_millis(100));
+    vcx.run_until_parked();
+    assert!(output.read_with(vcx, |o, _| o.placed().flip).unwrap(), "a change reaches the output without a new picture");
+
+    // The show carries it with the monitor.
+    let show = view.update_in(vcx, |s, window, cx| s.show(window, cx));
+    assert_eq!(show.monitors[0].adjust, adjust(vcx));
+
+    // Square puts the corners back; Reset, everything.
+    click(vcx, "corners-square");
+    assert_eq!(adjust(vcx).corners, [[0.0; 2]; 4]);
+    assert!(adjust(vcx).mirror);
+    click(vcx, "adjust-reset");
+    assert_eq!(adjust(vcx), Adjust::default());
+    view.read_with(vcx, |s, cx| s.engine.read(cx).flush_session());
+    assert!(store.load().0.adjust.is_empty(), "as it comes, nothing is kept for it");
+
+    // Escape lets go of the corner, then closes the adjustment.
+    vcx.simulate_keystrokes("escape");
+    assert!(view.read_with(vcx, |s, _| s.corner.is_none() && s.adjusting.is_some()));
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(view.read_with(vcx, |s, _| s.adjusting.is_none()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn a_source_not_found_keeps_its_route(cx: &mut TestAppContext) {
     cx.update(station::bind_keys);
     let gone = SourceId::new(Kind::Omt, "OTHER (Gone)");

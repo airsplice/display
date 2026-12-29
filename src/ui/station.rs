@@ -16,16 +16,22 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Task, Window, WindowHandle, actions};
+use gpui::{App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Pixels, Point, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
 use super::picture;
+use super::widgets::BoundsCell;
+use crate::adjust::Adjust;
 use crate::engine::{Connected, Engine};
 use crate::session::Kept;
 use crate::show::Show;
 use crate::source::{Catalog, Picture, SourceId};
 
-actions!(airsplice_display, [ToggleOutputs, Quit, CloseMenu, OpenShow, SaveShow, SaveShowAs]);
+actions!(airsplice_display, [ToggleOutputs, Quit, CloseMenu, OpenShow, SaveShow, SaveShowAs, NudgeLeft, NudgeRight, NudgeUp, NudgeDown, NudgeLeftFar, NudgeRightFar, NudgeUpFar, NudgeDownFar]);
+
+/// How far an arrow key moves the chosen corner, in displays: about two
+/// pixels of a 1080-line display, and with Shift ten times that.
+const NUDGE: f32 = 0.001;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -39,6 +45,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveShow, None),
         KeyBinding::new("cmd-shift-s", SaveShowAs, None),
         KeyBinding::new("ctrl-shift-s", SaveShowAs, None),
+        KeyBinding::new("left", NudgeLeft, Some("Station")),
+        KeyBinding::new("right", NudgeRight, Some("Station")),
+        KeyBinding::new("up", NudgeUp, Some("Station")),
+        KeyBinding::new("down", NudgeDown, Some("Station")),
+        KeyBinding::new("shift-left", NudgeLeftFar, Some("Station")),
+        KeyBinding::new("shift-right", NudgeRightFar, Some("Station")),
+        KeyBinding::new("shift-up", NudgeUpFar, Some("Station")),
+        KeyBinding::new("shift-down", NudgeDownFar, Some("Station")),
     ]);
 }
 
@@ -53,6 +67,8 @@ pub struct Screen {
     pub uuid: String,
     pub label: String,
     pub size: String,
+    /// Its width and height, for the shape of its preview.
+    pub pixels: (f32, f32),
     /// The controls are on it.
     pub here: bool,
 }
@@ -86,6 +102,14 @@ pub struct Station {
     pub(crate) outputs: Vec<(String, WindowHandle<OutputView>)>,
     opening: Vec<String>,
     pub(crate) menu: Option<Menu>,
+    /// The display whose adjustment is open, and in it the corner chosen
+    /// (which the arrow keys move) and whether it is being dragged.
+    pub(crate) adjusting: Option<String>,
+    pub(crate) corner: Option<usize>,
+    pub(crate) dragging: bool,
+    /// Where the open adjustment's preview of the display is in the
+    /// window, to tell how far across it the pointer is.
+    pub(crate) preview: BoundsCell,
     pub(crate) focus: FocusHandle,
     _ticker: Task<()>,
     _observe: gpui::Subscription,
@@ -115,6 +139,10 @@ impl Station {
             outputs: Vec::new(),
             opening: Vec::new(),
             menu: None,
+            adjusting: None,
+            corner: None,
+            dragging: false,
+            preview: BoundsCell::default(),
             focus,
             _ticker: ticker,
         };
@@ -201,7 +229,7 @@ impl Station {
                 let b = d.bounds();
                 let size = format!("{}×{}", f32::from(b.size.width) as u32, f32::from(b.size.height) as u32);
                 let label = if Some(d.id()) == primary { "Main display".to_string() } else { format!("Display {}", i + 1) };
-                Some(Screen { uuid, label, size, here: Some(d.id()) == here })
+                Some(Screen { uuid, label, size, pixels: (f32::from(b.size.width), f32::from(b.size.height)), here: Some(d.id()) == here })
             })
             .collect()
     }
@@ -247,9 +275,93 @@ impl Station {
         cx.notify();
     }
 
+    /// Escape: the open menu first, then the corner chosen, then the
+    /// adjustment itself.
     pub fn close_menu(&mut self, _: &CloseMenu, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        if self.menu.take().is_none() && self.corner.take().is_none() {
+            self.adjusting = None;
+        }
+        self.dragging = false;
         cx.notify();
+    }
+
+    /// How the picture is placed on display `uuid`.
+    pub fn adjust(&self, uuid: &str, cx: &App) -> Adjust {
+        self.engine.read(cx).adjust(uuid)
+    }
+
+    /// Open display `uuid`'s adjustment, or close it if it is open.
+    pub fn toggle_adjusting(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        self.adjusting = if self.adjusting.as_deref() == Some(uuid) { None } else { Some(uuid.to_string()) };
+        (self.menu, self.corner, self.dragging) = (None, None, false);
+        cx.notify();
+    }
+
+    /// Change how the picture is placed on display `uuid`. Remembered.
+    pub fn adjust_with(&mut self, uuid: &str, change: impl FnOnce(&mut Adjust), cx: &mut Context<Self>) {
+        self.engine.update(cx, |e, cx| {
+            let mut adjust = e.adjust(uuid);
+            change(&mut adjust);
+            e.set_adjust(uuid, adjust, cx);
+        });
+        cx.notify();
+    }
+
+    /// Take hold of a corner of the open adjustment's preview.
+    pub fn grab_corner(&mut self, corner: usize, cx: &mut Context<Self>) {
+        (self.corner, self.dragging) = (Some(corner), true);
+        cx.notify();
+    }
+
+    /// The pointer moved to `position` in the window: the corner held goes
+    /// with it. `picture` is the size of the picture the display shows.
+    pub fn drag_corner(&mut self, position: Point<Pixels>, picture: (f32, f32), cx: &mut Context<Self>) {
+        let (Some(uuid), Some(corner), true, Some(preview)) = (self.adjusting.clone(), self.corner, self.dragging, self.preview.get()) else { return };
+        let size = (f32::from(preview.size.width), f32::from(preview.size.height));
+        if size.0 <= 0.0 || size.1 <= 0.0 {
+            return;
+        }
+        let at = [f32::from(position.x - preview.origin.x), f32::from(position.y - preview.origin.y)];
+        self.adjust_with(
+            &uuid,
+            |adjust| {
+                // Where the corner is with no pull, then the pull that
+                // puts it under the pointer.
+                let unpulled = Adjust { corners: Default::default(), ..adjust.clone() }.frame(picture, size)[corner];
+                adjust.corners[corner] = [(at[0] - unpulled[0]) / size.0, (at[1] - unpulled[1]) / size.1];
+            },
+            cx,
+        );
+    }
+
+    /// The corner held is let go; it stays chosen.
+    pub fn drop_corner(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.dragging) {
+            cx.notify();
+        }
+    }
+
+    /// Move the chosen corner of the open adjustment by `x` and `y`
+    /// displays. Whether there was one to move.
+    pub fn nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
+        let (Some(uuid), Some(corner)) = (self.adjusting.clone(), self.corner) else { return false };
+        self.adjust_with(
+            &uuid,
+            |adjust| {
+                adjust.corners[corner][0] += x;
+                adjust.corners[corner][1] += y;
+            },
+            cx,
+        );
+        true
+    }
+
+    pub(crate) fn on_nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        if !self.nudge(x * NUDGE, y * NUDGE, cx) {
+            // Nothing of this window's to move: the keys are for whatever
+            // else wants them.
+            cx.propagate();
+        }
     }
 
     /// Open and close output windows to match the routes.

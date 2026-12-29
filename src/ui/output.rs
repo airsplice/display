@@ -1,5 +1,6 @@
 //! An output: a full-screen window on a display, showing only the picture
-//! of the source routed to it, black around a picture of another shape.
+//! of the source routed to it, placed as the display's adjustment has it,
+//! black around it.
 
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,7 @@ use gpui::{AnyWindowHandle, App, Bounds, Context, DisplayId, Entity, MouseButton
 
 use super::picture;
 use super::station::Station;
+use crate::adjust::Adjust;
 use crate::source::Picture;
 
 pub struct OutputView {
@@ -17,6 +19,8 @@ pub struct OutputView {
     /// The picture last drawn here. Each window uploads its own copy of an
     /// image, freed when the picture changes.
     shown: Option<Picture>,
+    /// How it was placed when last drawn.
+    placed: Adjust,
     /// A callback for the display's next refresh is waiting.
     awaiting: bool,
     /// When the display last refreshed, as far as this window has heard.
@@ -73,6 +77,7 @@ pub fn open(display: DisplayId, uuid: String, station: &Entity<Station>, main: A
                 uuid,
                 main,
                 shown: None,
+                placed: Adjust::default(),
                 awaiting: false,
                 refreshed: Instant::now(),
                 // A route changed shows as a different picture; the station
@@ -93,16 +98,24 @@ impl OutputView {
 }
 
 impl OutputView {
+    /// How it is placed now.
+    pub fn placed(&self) -> &Adjust {
+        &self.placed
+    }
+
     /// Redraw if the source has a newer picture than the one shown, or none
-    /// where there was one. A window with nothing new is not redrawn.
+    /// where there was one, or the picture is to be placed differently. A
+    /// window with nothing new is not redrawn.
     fn poll(&mut self, cx: &mut Context<Self>) {
-        let newest = self.station.upgrade().and_then(|s| s.read(cx).engine.read(cx).newest_for(&self.uuid));
+        let Some(station) = self.station.upgrade() else { return };
+        let engine = station.read(cx).engine.read(cx);
+        let newest = engine.newest_for(&self.uuid);
         let same = match (&self.shown, &newest) {
             (Some(a), Some(b)) => a.ptr_eq(b),
             (None, None) => true,
             _ => false,
         };
-        if !same {
+        if !same || engine.adjust(&self.uuid) != self.placed {
             cx.notify();
         }
     }
@@ -137,7 +150,9 @@ impl OutputView {
 
 impl Render for OutputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let picture = self.station.upgrade().and_then(|s| s.read(cx).engine.read(cx).newest_for(&self.uuid));
+        let station = self.station.upgrade();
+        let picture = station.as_ref().and_then(|s| s.read(cx).engine.read(cx).newest_for(&self.uuid));
+        self.placed = station.map(|s| s.read(cx).engine.read(cx).adjust(&self.uuid)).unwrap_or_default();
         if let Some(old) = self.shown.take()
             && !picture.as_ref().is_some_and(|p| p.ptr_eq(&old))
         {
@@ -149,12 +164,13 @@ impl Render for OutputView {
         div()
             .id("output")
             .size_full()
+            .overflow_hidden()
             .bg(rgb(0x000000))
             // A click here (someone reaching for the controls) hands the
             // keyboard back to them.
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let _ = main.update(cx, |_, window, _| window.activate_window());
             })
-            .children(picture.as_ref().map(picture::element))
+            .children(picture.as_ref().map(|p| picture::element(p, &self.placed)))
     }
 }

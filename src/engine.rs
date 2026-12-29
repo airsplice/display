@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Context;
 
+use crate::adjust::Adjust;
 use crate::session::{Kept, Session, Writer};
 use crate::show::Show;
 use crate::sound::{self, Sound};
@@ -37,6 +38,9 @@ pub struct Engine {
     pub(crate) feeds: HashMap<SourceId, Feed>,
     /// Display to source.
     pub(crate) routes: BTreeMap<String, SourceId>,
+    /// Display to how its picture is placed on it, for those not as
+    /// they come.
+    pub(crate) adjust: BTreeMap<String, Adjust>,
     pub(crate) outputs_on: bool,
     pub(crate) sound_source: Option<SourceId>,
     /// The device playing the sound, or being opened on its own thread.
@@ -113,6 +117,7 @@ impl Engine {
             listings: Vec::new(),
             feeds: HashMap::new(),
             routes: BTreeMap::new(),
+            adjust: BTreeMap::new(),
             outputs_on: session.outputs_on,
             sound_source: None,
             sound: None,
@@ -159,6 +164,7 @@ impl Engine {
         self.writer = Some(Writer::start(store));
         if !self.touched {
             self.routes = session.routes.iter().map(|(d, s)| (d.clone(), SourceId(s.clone()))).collect();
+            self.adjust = session.adjust.iter().map(|(d, a)| (d.clone(), a.clone().bounded())).filter(|(_, a)| !a.is_default()).collect();
             self.outputs_on = session.outputs_on;
             self.sound_source = session.sound.clone().map(SourceId);
             self.audio_device = session.audio_device.clone();
@@ -227,6 +233,7 @@ impl Engine {
     fn session(&self) -> Session {
         Session {
             routes: self.routes.iter().map(|(d, s)| (d.clone(), s.0.clone())).collect(),
+            adjust: self.adjust.clone(),
             sound: self.sound_source.as_ref().map(|s| s.0.clone()),
             audio_device: self.audio_device.clone(),
             outputs_on: self.outputs_on,
@@ -238,7 +245,7 @@ impl Engine {
     /// displays connected.
     pub fn show(&self, connected: &[Connected]) -> Show {
         let routes = self.routes.iter().map(|(d, s)| (d.clone(), s.0.clone())).collect();
-        Show::of(&routes, connected, self.sound_source.as_ref().map(|s| s.0.clone()), self.outputs_on, self.kept.as_ref())
+        Show::of(&routes, &self.adjust, connected, self.sound_source.as_ref().map(|s| s.0.clone()), self.outputs_on, self.kept.as_ref())
     }
 
     /// Changed since the show file was opened or saved.
@@ -271,6 +278,11 @@ impl Engine {
     fn apply_show(&mut self, path: &Path, show: Show, cx: &mut Context<Self>) {
         let (routes, missing) = show.routes(&self.connected);
         self.routes = routes.into_iter().map(|(d, s)| (d, SourceId(s))).collect();
+        // The show places the pictures of the monitors it names; one it
+        // does not name stays as this computer has it.
+        for (display, adjust) in show.adjusts(&self.connected) {
+            self.place(&display, adjust);
+        }
         self.sound_source = show.sound.clone().map(SourceId);
         self.sound_retry.reset();
         self.outputs_on = show.outputs_on;
@@ -366,6 +378,27 @@ impl Engine {
     pub fn dismiss_session_notice(&mut self, cx: &mut Context<Self>) {
         self.session_notice = None;
         cx.notify();
+    }
+
+    /// How the picture is placed on display `uuid`.
+    pub fn adjust(&self, uuid: &str) -> Adjust {
+        self.adjust.get(uuid).cloned().unwrap_or_default()
+    }
+
+    /// Place the picture on display `uuid` as `adjust` has it. Remembered.
+    pub fn set_adjust(&mut self, uuid: &str, adjust: Adjust, cx: &mut Context<Self>) {
+        self.place(uuid, adjust);
+        self.save();
+        cx.notify();
+    }
+
+    fn place(&mut self, uuid: &str, adjust: Adjust) {
+        let adjust = adjust.bounded();
+        if adjust.is_default() {
+            self.adjust.remove(uuid);
+        } else {
+            self.adjust.insert(uuid.to_string(), adjust);
+        }
     }
 
     /// The source shown on display `uuid`.

@@ -5,10 +5,10 @@ mod displays;
 mod sources;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, ElementId, FontWeight, SharedString, Window, anchored, deferred, div, px, relative};
+use gpui::{AnyElement, ClickEvent, Context, ElementId, FontWeight, MouseButton, MouseMoveEvent, SharedString, Window, anchored, deferred, div, px, relative};
 
 use super::icons::Icon;
-use super::station::{Menu, Station};
+use super::station::{Menu, NudgeDown, NudgeDownFar, NudgeLeft, NudgeLeftFar, NudgeRight, NudgeRightFar, NudgeUp, NudgeUpFar, Station};
 use super::theme::Theme;
 use super::widgets::{icon, icon_button, one_line};
 use crate::source::SourceId;
@@ -283,6 +283,23 @@ impl Render for Station {
             .on_action(cx.listener(Self::open_show))
             .on_action(cx.listener(Self::save_show))
             .on_action(cx.listener(Self::save_show_as))
+            .on_action(cx.listener(|this, _: &NudgeLeft, _, cx| this.on_nudge(-1.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeRight, _, cx| this.on_nudge(1.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeUp, _, cx| this.on_nudge(0.0, -1.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeDown, _, cx| this.on_nudge(0.0, 1.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeLeftFar, _, cx| this.on_nudge(-10.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeRightFar, _, cx| this.on_nudge(10.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeUpFar, _, cx| this.on_nudge(0.0, -10.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeDownFar, _, cx| this.on_nudge(0.0, 10.0, cx)))
+            // A corner of the open adjustment, held, goes with the pointer
+            // wherever in the window it is taken.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.dragging {
+                    let picture = this.adjusted_picture_size(cx);
+                    this.drag_corner(event.position, picture, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_corner(cx)))
             .size_full()
             .flex()
             .flex_col()
