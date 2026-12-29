@@ -8,7 +8,7 @@
 //! sound (OMT's) to a [`crate::sound::Input`] when one is attached.
 
 pub(crate) mod omt;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
 pub mod yuv;
 #[cfg(target_os = "windows")]
 mod spout;
@@ -84,9 +84,9 @@ pub enum Picture {
     /// nothing is copied to make it.
     Image(Arc<RenderImage>),
     /// An opaque picture as 4:2:0 planes, which GPUI converts on the GPU
-    /// into textures it reuses (see [`yuv`]). Linux only: elsewhere GPUI
+    /// into textures it reuses (see [`yuv`]). Linux and Windows only: on a Mac GPUI
     /// draws no such pictures.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
     Yuv(Arc<gpui::YuvImage>),
 }
 
@@ -102,7 +102,7 @@ impl Picture {
     /// The picture for planes as OMT's decoder left them: drawn from them
     /// on the GPU when opaque, else converted to a BGRA image, which
     /// carries the alpha. `None` if the planes are the wrong size.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
     pub fn from_planes(planes: airsplice_omt::vmx::Planes) -> Option<Picture> {
         let (width, height) = (planes.width as u32, planes.height as u32);
         if !yuv::opaque(&planes) {
@@ -116,9 +116,9 @@ impl Picture {
     pub fn ptr_eq(&self, other: &Picture) -> bool {
         match (self, other) {
             (Picture::Image(a), Picture::Image(b)) => Arc::ptr_eq(a, b),
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
             (Picture::Yuv(a), Picture::Yuv(b)) => Arc::ptr_eq(a, b),
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
             _ => false,
         }
     }
@@ -130,7 +130,7 @@ impl Picture {
                 let s = i.size(0);
                 (s.width.0 as u32, s.height.0 as u32)
             }
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
             Picture::Yuv(y) => (y.width(), y.height()),
         }
     }
@@ -139,7 +139,7 @@ impl Picture {
     pub fn image(&self) -> Option<&Arc<RenderImage>> {
         match self {
             Picture::Image(i) => Some(i),
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
             Picture::Yuv(_) => None,
         }
     }
@@ -173,7 +173,7 @@ impl Shared {
     }
 
     /// A new picture has arrived, as OMT's decoder left it.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
     pub fn planes(&self, planes: airsplice_omt::vmx::Planes) {
         let (width, height) = (planes.width as u32, planes.height as u32);
         if let Some(picture) = Picture::from_planes(planes) {
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(feed.latest().unwrap().seq, 1);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
     #[test]
     fn opaque_planes_are_drawn_from_planes_and_planes_with_alpha_as_an_image() {
         use airsplice_omt::vmx::Planes;
