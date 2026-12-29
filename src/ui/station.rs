@@ -16,16 +16,144 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Task, Window, WindowHandle, actions};
+use gpui::{App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Pixels, Point, Task, Window, WindowHandle, actions};
 
 use super::output::{self, OutputView};
 use super::picture;
+use super::widgets::BoundsCell;
+use crate::adjust::Adjust;
 use crate::engine::{Connected, Engine};
 use crate::session::Kept;
 use crate::show::Show;
 use crate::source::{Catalog, Picture, SourceId};
 
-actions!(airsplice_display, [ToggleOutputs, Quit, CloseMenu, OpenShow, SaveShow, SaveShowAs]);
+actions!(airsplice_display, [ToggleOutputs, Quit, CloseMenu, OpenShow, SaveShow, SaveShowAs, NudgeLeft, NudgeRight, NudgeUp, NudgeDown, NudgeLeftFar, NudgeRightFar, NudgeUpFar, NudgeDownFar]);
+
+/// How far an arrow key moves the chosen corners, in displays: about two
+/// pixels of a 1080-line display, and with Shift ten times that.
+pub(crate) const NUDGE: f32 = 0.001;
+
+/// A number of a display's adjustment, as its box in the panel has it: a
+/// percentage, typed or stepped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    Zoom,
+    Width,
+    Height,
+    X,
+    Y,
+}
+
+impl Value {
+    /// In the order Tab goes through them.
+    pub const ALL: [Value; 5] = [Value::Zoom, Value::Width, Value::Height, Value::X, Value::Y];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Value::Zoom => "Zoom",
+            Value::Width => "Width",
+            Value::Height => "Height",
+            Value::X => "X",
+            Value::Y => "Y",
+        }
+    }
+
+    /// How far a click on its buttons takes it.
+    pub fn step(self) -> f32 {
+        match self {
+            Value::Zoom | Value::Width | Value::Height => 0.01,
+            Value::X | Value::Y => 0.005,
+        }
+    }
+
+    /// As a fraction.
+    pub fn get(self, adjust: &Adjust) -> f32 {
+        match self {
+            Value::Zoom => adjust.zoom,
+            Value::Width => adjust.width,
+            Value::Height => adjust.height,
+            Value::X => adjust.x,
+            Value::Y => adjust.y,
+        }
+    }
+
+    /// Set it to the fraction `to`.
+    pub fn set(self, adjust: &mut Adjust, to: f32) {
+        match self {
+            Value::Zoom => adjust.zoom = to,
+            Value::Width => adjust.width = to,
+            Value::Height => adjust.height = to,
+            Value::X => adjust.x = to,
+            Value::Y => adjust.y = to,
+        }
+    }
+
+    /// Step it `by` clicks.
+    pub fn stepped(self, adjust: &mut Adjust, by: f32) {
+        // Kept to a tenth of a step, so stepping does not gather error.
+        let step = f64::from(self.step());
+        let grains = (10.0 / step).round();
+        let to = (((f64::from(self.get(adjust)) + f64::from(by) * step) * grains).round() / grains) as f32;
+        self.set(adjust, to);
+    }
+
+    /// A fraction as its box starts with when typed in: the percentage,
+    /// with no more decimals than it needs.
+    pub fn plain(fraction: f32) -> String {
+        let text = format!("{:.2}", fraction * 100.0);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        if text == "-0" { "0".into() } else { text.into() }
+    }
+
+    /// As its box shows it.
+    pub fn shown(self, adjust: &Adjust) -> String {
+        format!("{}%", Value::plain(self.get(adjust)))
+    }
+
+    /// The fraction typed, as a percentage with or without its sign, a
+    /// comma for the point allowed; none if it is not a number.
+    pub fn typed(text: &str) -> Option<f32> {
+        let text = text.trim().trim_end_matches('%').trim().replace(',', ".");
+        text.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v / 100.0)
+    }
+}
+
+/// What is being dragged in the open adjustment's preview.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub by: By,
+    /// Where the pointer took hold, and the adjustment as it was then.
+    pub from: Point<Pixels>,
+    pub start: Adjust,
+    /// The pointer has gone further than a click's worth since.
+    pub moved: bool,
+}
+
+/// What a drag in the preview does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// Moves the corners chosen.
+    Corners,
+    /// Moves the picture.
+    Picture,
+    /// Sizes the picture: this corner taken with Shift.
+    Size(usize),
+}
+
+/// How far the pointer moves, in pixels, before a press is a drag.
+const SLOP: f32 = 3.0;
+
+/// A value being typed in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typing {
+    pub value: Value,
+    pub text: String,
+    /// Not typed in yet: what it held is selected, and the first key
+    /// replaces it.
+    pub fresh: bool,
+    /// What was typed is not a number.
+    pub refused: bool,
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -39,6 +167,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveShow, None),
         KeyBinding::new("cmd-shift-s", SaveShowAs, None),
         KeyBinding::new("ctrl-shift-s", SaveShowAs, None),
+        KeyBinding::new("left", NudgeLeft, Some("Station")),
+        KeyBinding::new("right", NudgeRight, Some("Station")),
+        KeyBinding::new("up", NudgeUp, Some("Station")),
+        KeyBinding::new("down", NudgeDown, Some("Station")),
+        KeyBinding::new("shift-left", NudgeLeftFar, Some("Station")),
+        KeyBinding::new("shift-right", NudgeRightFar, Some("Station")),
+        KeyBinding::new("shift-up", NudgeUpFar, Some("Station")),
+        KeyBinding::new("shift-down", NudgeDownFar, Some("Station")),
     ]);
 }
 
@@ -53,6 +189,8 @@ pub struct Screen {
     pub uuid: String,
     pub label: String,
     pub size: String,
+    /// Its width and height, for the shape of its preview.
+    pub pixels: (f32, f32),
     /// The controls are on it.
     pub here: bool,
 }
@@ -86,6 +224,17 @@ pub struct Station {
     pub(crate) outputs: Vec<(String, WindowHandle<OutputView>)>,
     opening: Vec<String>,
     pub(crate) menu: Option<Menu>,
+    /// The display whose adjustment is open, and in it the corners chosen
+    /// (which the arrow keys move): top left, top right, bottom right,
+    /// bottom left as seen on the display; and what is being dragged.
+    pub(crate) adjusting: Option<String>,
+    pub(crate) chosen: [bool; 4],
+    pub(crate) held: Option<Held>,
+    /// The value of the open adjustment being typed in.
+    pub(crate) typing: Option<Typing>,
+    /// Where the open adjustment's preview of the display is in the
+    /// window, to tell how far across it the pointer is.
+    pub(crate) preview: BoundsCell,
     pub(crate) focus: FocusHandle,
     _ticker: Task<()>,
     _observe: gpui::Subscription,
@@ -115,6 +264,11 @@ impl Station {
             outputs: Vec::new(),
             opening: Vec::new(),
             menu: None,
+            adjusting: None,
+            chosen: [false; 4],
+            held: None,
+            typing: None,
+            preview: BoundsCell::default(),
             focus,
             _ticker: ticker,
         };
@@ -201,7 +355,7 @@ impl Station {
                 let b = d.bounds();
                 let size = format!("{}×{}", f32::from(b.size.width) as u32, f32::from(b.size.height) as u32);
                 let label = if Some(d.id()) == primary { "Main display".to_string() } else { format!("Display {}", i + 1) };
-                Some(Screen { uuid, label, size, here: Some(d.id()) == here })
+                Some(Screen { uuid, label, size, pixels: (f32::from(b.size.width), f32::from(b.size.height)), here: Some(d.id()) == here })
             })
             .collect()
     }
@@ -247,9 +401,225 @@ impl Station {
         cx.notify();
     }
 
+    /// Escape: the open menu first, then what is being typed (left as it
+    /// was), then the corners chosen, then the adjustment itself.
     pub fn close_menu(&mut self, _: &CloseMenu, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        if self.menu.take().is_none() && self.typing.take().is_none() && std::mem::take(&mut self.chosen) == [false; 4] {
+            self.adjusting = None;
+        }
+        self.held = None;
         cx.notify();
+    }
+
+    /// How the picture is placed on display `uuid`.
+    pub fn adjust(&self, uuid: &str, cx: &App) -> Adjust {
+        self.engine.read(cx).adjust(uuid)
+    }
+
+    /// Open display `uuid`'s adjustment, or close it if it is open.
+    pub fn toggle_adjusting(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        self.adjusting = if self.adjusting.as_deref() == Some(uuid) { None } else { Some(uuid.to_string()) };
+        self.commit_typing(cx);
+        (self.menu, self.chosen, self.held, self.typing) = (None, [false; 4], None, None);
+        cx.notify();
+    }
+
+    /// Change how the picture is placed on display `uuid`. Remembered.
+    pub fn adjust_with(&mut self, uuid: &str, change: impl FnOnce(&mut Adjust), cx: &mut Context<Self>) {
+        self.engine.update(cx, |e, cx| {
+            let mut adjust = e.adjust(uuid);
+            change(&mut adjust);
+            e.set_adjust(uuid, adjust, cx);
+        });
+        cx.notify();
+    }
+
+    /// Take hold of a corner of the open adjustment's preview, with the
+    /// pointer at `at`. It becomes the one chosen, unless it is already
+    /// among those chosen, which then all go with it. With Shift it is
+    /// held to size the picture, and if it is let go where it was taken,
+    /// it joins or leaves those chosen.
+    pub fn grab_corner(&mut self, corner: usize, shift: bool, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.commit_typing(cx);
+        let Some(uuid) = self.adjusting.clone() else { return };
+        if !shift && !self.chosen[corner] {
+            self.chosen = [false; 4];
+            self.chosen[corner] = true;
+        }
+        let by = if shift { By::Size(corner) } else { By::Corners };
+        self.held = Some(Held { by, from: at, start: self.adjust(&uuid, cx), moved: false });
+        cx.notify();
+    }
+
+    /// Take hold of the picture itself in the open adjustment's preview,
+    /// to move it.
+    pub fn grab_picture(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.commit_typing(cx);
+        let Some(uuid) = &self.adjusting else { return };
+        self.held = Some(Held { by: By::Picture, from: at, start: self.adjust(uuid, cx), moved: false });
+        cx.notify();
+    }
+
+    /// The pointer moved to `position` in the window: what is held moves
+    /// as far across the display as the pointer has across the preview.
+    /// Held by a corner, the corners chosen; held by the picture, all of
+    /// it. Held by a corner with Shift, the picture is zoomed about its
+    /// middle by as much as the pointer is further from it, or nearer.
+    pub fn drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(uuid), Some(held), Some(preview)) = (self.adjusting.clone(), self.held.as_mut(), self.preview.get()) else { return };
+        let moved = [f32::from(position.x - held.from.x), f32::from(position.y - held.from.y)];
+        // A pointer that has barely moved is a click being made.
+        if !held.moved && moved[0].hypot(moved[1]) < SLOP {
+            return;
+        }
+        held.moved = true;
+        let held = held.clone();
+        let size = (f32::from(preview.size.width), f32::from(preview.size.height));
+        if size.0 <= 0.0 || size.1 <= 0.0 {
+            return;
+        }
+        let by = [moved[0] / size.0, moved[1] / size.1];
+        // The picture's middle in the window, and how far from it the
+        // pointer was and is.
+        let middle = [f32::from(preview.origin.x) + (0.5 + held.start.x) * size.0, f32::from(preview.origin.y) + (0.5 + held.start.y) * size.1];
+        let reach = |at: Point<Pixels>| (f32::from(at.x) - middle[0]).hypot(f32::from(at.y) - middle[1]);
+        let chosen = self.chosen;
+        self.adjust_with(
+            &uuid,
+            |adjust| {
+                match held.by {
+                    By::Corners => {
+                        for (corner, _) in chosen.iter().enumerate().filter(|(_, chosen)| **chosen) {
+                            adjust.corners[corner] = [held.start.corners[corner][0] + by[0], held.start.corners[corner][1] + by[1]];
+                        }
+                    }
+                    By::Picture => (adjust.x, adjust.y) = (held.start.x + by[0], held.start.y + by[1]),
+                    // Taken too near the middle to size by.
+                    By::Size(_) if reach(held.from) < 4.0 * SLOP => {}
+                    // To the whole percent, as its box steps.
+                    By::Size(_) => adjust.zoom = (held.start.zoom * reach(position) / reach(held.from) * 100.0).round() / 100.0,
+                }
+            },
+            cx,
+        );
+    }
+
+    /// What is held is let go; corners stay chosen. A corner taken with
+    /// Shift and let go where it was joins or leaves those chosen.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
+        let Some(held) = self.held.take() else { return };
+        if let (By::Size(corner), false) = (held.by, held.moved) {
+            self.chosen[corner] = !self.chosen[corner];
+        }
+        cx.notify();
+    }
+
+    /// Move the chosen corners of the open adjustment by `x` and `y`
+    /// displays. Whether there were any to move.
+    pub fn nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
+        let (Some(uuid), chosen) = (self.adjusting.clone(), self.chosen) else { return false };
+        if chosen == [false; 4] {
+            return false;
+        }
+        self.adjust_with(
+            &uuid,
+            |adjust| {
+                for (corner, _) in chosen.iter().enumerate().filter(|(_, chosen)| **chosen) {
+                    adjust.corners[corner][0] += x;
+                    adjust.corners[corner][1] += y;
+                }
+            },
+            cx,
+        );
+        true
+    }
+
+    /// What `value`'s box shows: what is being typed into it, or what it
+    /// is. Then whether it is being typed in, and whether what was typed
+    /// was refused.
+    pub fn value_shown(&self, value: Value, adjust: &Adjust) -> (String, bool, bool) {
+        match &self.typing {
+            Some(t) if t.value == value => (t.text.clone(), true, t.refused),
+            _ => (value.shown(adjust), false, false),
+        }
+    }
+
+    /// Start typing into `value`'s box, with what it holds selected: the
+    /// first key typed replaces it.
+    pub fn type_into(&mut self, value: Value, cx: &mut Context<Self>) {
+        self.commit_typing(cx);
+        let Some(uuid) = &self.adjusting else { return };
+        let text = Value::plain(value.get(&self.adjust(uuid, cx)));
+        self.typing = Some(Typing { value, text, fresh: true, refused: false });
+        cx.notify();
+    }
+
+    /// Apply what was typed. Whether it was taken: something that is not
+    /// a number is refused, and stays in its box to be put right.
+    pub fn commit_typing(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(typing), Some(uuid)) = (self.typing.take(), self.adjusting.clone()) else { return true };
+        // Untouched: nothing to apply, and no rounding of what is there.
+        if typing.fresh {
+            cx.notify();
+            return true;
+        }
+        let Some(to) = Value::typed(&typing.text) else {
+            self.typing = Some(Typing { refused: true, ..typing });
+            cx.notify();
+            return false;
+        };
+        self.adjust_with(&uuid, |adjust| typing.value.set(adjust, to), cx);
+        true
+    }
+
+    /// A key typed while a value's box is being typed in. Whether it was
+    /// one for the box.
+    pub fn typing_key(&mut self, key: &str, shift: bool, typed: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let Some(typing) = self.typing.as_mut() else { return false };
+        match key {
+            "enter" => {
+                self.commit_typing(cx);
+            }
+            // Tab moves on through the values, Shift-Tab back.
+            "tab" => {
+                let value = typing.value;
+                if self.commit_typing(cx) {
+                    let values = Value::ALL;
+                    let at = values.iter().position(|v| *v == value).unwrap_or(0);
+                    let next = (at + if shift { values.len() - 1 } else { 1 }) % values.len();
+                    self.type_into(values[next], cx);
+                }
+            }
+            "backspace" => {
+                if std::mem::take(&mut typing.fresh) {
+                    typing.text.clear();
+                } else {
+                    typing.text.pop();
+                }
+                typing.refused = false;
+            }
+            _ => match typed.filter(|c| !c.chars().any(char::is_control)) {
+                Some(ch) => {
+                    if std::mem::take(&mut typing.fresh) {
+                        typing.text.clear();
+                    }
+                    typing.text.push_str(ch);
+                    typing.refused = false;
+                }
+                None => return false,
+            },
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn on_nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        // Not while a number is being typed: the keys are that box's.
+        if self.typing.is_some() || !self.nudge(x * NUDGE, y * NUDGE, cx) {
+            // Nothing of this window's to move: the keys are for whatever
+            // else wants them.
+            cx.propagate();
+        }
     }
 
     /// Open and close output windows to match the routes.

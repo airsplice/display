@@ -21,6 +21,13 @@ display:
   - display: Display 2
     id: 37D8832A-2D66-02CA-B9F7-8F30A301B230
     source: syphon:Airsplice Graphics
+    adjust:
+      fit: fill
+      rotate: 90
+      mirror: true
+      zoom: 0.95
+      x: 0.01
+      corners: [[0, 0], [-0.02, 0.01], [0, 0], [0, 0]]
 ```
 
 | Key | Meaning |
@@ -37,6 +44,21 @@ A monitor:
 | `display` | how it is listed: `Main display`, `Display 2`, ... |
 | `id` | its id on the computer that saved the show |
 | `source` | what it shows |
+| `adjust` | how the picture is placed on it; as it comes when left out |
+
+An adjustment, every key optional. Sizes and distances are fractions of the
+monitor, so they mean the same on a monitor of any size:
+
+| Key | Meaning |
+|---|---|
+| `fit` | `fit` (all of the picture, black beside it), `fill` (the monitor covered, the picture's edges cut off) or `stretch`; `fit` when left out |
+| `rotate` | turned clockwise, in degrees: 0, 90, 180 or 270 |
+| `mirror` | `true` for left and right swapped |
+| `flip` | `true` for top and bottom swapped |
+| `zoom` | size, both ways: 1 is as fitted, 0.1 to 4 |
+| `width`, `height` | width and height on top of the zoom, 0.1 to 4 each |
+| `x`, `y` | moved right and down: 0.5 is half the monitor's width or height, -1 to 1 |
+| `corners` | each corner as seen on the monitor (top left, top right, bottom right, bottom left) pulled right and down, -0.5 to 0.5 each way |
 
 A source is its kind and name: `omt:` with the sender as listed
 (`HOSTNAME (Name)`), `syphon:` with the server as listed, or `spout:` with

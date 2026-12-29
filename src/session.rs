@@ -1,5 +1,5 @@
-//! What is kept between launches: which source each display shows, where
-//! the sound comes from, the audio device, and the outputs' switch.
+//! What is kept between launches: which source each display shows and how
+//! its picture is placed there, where the sound comes from, the audio device, and the outputs' switch.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,11 +10,17 @@ use std::thread::JoinHandle;
 use airsplice_file::store::{Loaded, Store};
 use serde::{Deserialize, Serialize};
 
+use crate::adjust::Adjust;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     /// Display (by its stable id) to source (by `SourceId`).
     pub routes: BTreeMap<String, String>,
+    /// Display (by its stable id) to how its picture is placed on it,
+    /// for those not as they come.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub adjust: BTreeMap<String, Adjust>,
     /// The source whose sound plays; `None` for none.
     pub sound: Option<String>,
     /// Stable id of the audio device; `None` for the system default.
@@ -26,7 +32,7 @@ pub struct Session {
 
 impl Default for Session {
     fn default() -> Self {
-        Session { routes: BTreeMap::new(), sound: None, audio_device: None, outputs_on: true, file: None }
+        Session { routes: BTreeMap::new(), adjust: BTreeMap::new(), sound: None, audio_device: None, outputs_on: true, file: None }
     }
 }
 
@@ -186,6 +192,7 @@ mod tests {
         assert_eq!(store.load(), (Session::default(), None));
         let mut s = Session::default();
         s.routes.insert("display-1".into(), "omt:MAC (Show)".into());
+        s.adjust.insert("display-1".into(), Adjust { mirror: true, zoom: 1.5, ..Adjust::default() });
         s.sound = Some("omt:MAC (Show)".into());
         s.outputs_on = false;
         store.save(&s).unwrap();
@@ -206,7 +213,7 @@ mod tests {
         std::fs::write(store.path(), old).unwrap();
         let (s, notice) = store.load();
         assert_eq!(notice, None);
-        let expected = Session { routes: BTreeMap::from([("display-1".to_string(), "omt:MAC (Show)".to_string())]), sound: Some("omt:MAC (Show)".into()), audio_device: None, outputs_on: false, file: Some("/shows/Gig.airsplice".into()) };
+        let expected = Session { routes: BTreeMap::from([("display-1".to_string(), "omt:MAC (Show)".to_string())]), adjust: BTreeMap::new(), sound: Some("omt:MAC (Show)".into()), audio_device: None, outputs_on: false, file: Some("/shows/Gig.airsplice".into()) };
         assert_eq!(s, expected);
         // It is left where it is, and the next save gives it its version.
         assert_eq!(names(&dir), ["session.json"]);

@@ -44,6 +44,40 @@ in shows its source again, and a source that goes away (a sender quitting)
 comes back by itself when it returns. The display icon in the title bar
 switches all outputs off and on (Cmd-Shift-F, or Ctrl-Shift-F).
 
+**Adjust**, on a monitor's card, opens how its picture is placed on it. The
+card's preview is the monitor in miniature and shows the result as you go;
+the monitor itself follows at once.
+
+| Control | Does |
+|---|---|
+| Fit | **Fit** shows all of the picture, black beside it; **Fill** covers the monitor and cuts off the picture's edges; **Stretch** covers it and gives up the picture's shape |
+| Rotate | turns the picture clockwise by 90, 180 or 270 degrees, for a monitor on its side or a projector hung upside down |
+| Mirror | **Left to right** for rear projection, **Top to bottom** for a mirror rig |
+| Zoom, Width, Height | size: zoom both ways, width and height on top of it, each from 10% to 400% |
+| X, Y | moves the picture right and down, as a share of the monitor |
+| Corners | drag any of the four corners in the preview to pull the picture out of square, for a projector that is not square to its screen. **Square** puts the corners back |
+
+Each number is in a box between two buttons that step it. Click the box
+to type a percentage instead: Enter takes it, Tab takes it and moves to
+the next box, Escape leaves it as it was.
+
+In the preview:
+
+- Drag the picture to move it.
+- Drag a corner to pull it. The corner is then chosen, and lit: the arrow
+  keys move it a thousandth of the monitor, and with Shift a hundredth.
+- Shift-click corners to choose several. The arrow keys and a drag of any
+  of them then move them together.
+- Shift-drag a corner to size the picture about its middle; Zoom follows.
+- A corner that is beyond the card keeps its handle at the card's edge.
+
+**Reset** puts everything back as it came, and Escape closes the panel.
+The Adjust button stays lit on a monitor whose picture is placed any way
+but as it comes. Every size and distance is a fraction of the monitor, so
+an adjustment means the same on a monitor of any size. Corners pulled
+into a shape no flat picture can take (folded over) are drawn square until
+they are pulled back.
+
 Pictures are received and decoded off the window's thread, and are not
 copied on it: each output window takes the newest picture at its display's
 refresh, so 50 and 60 pictures a second are shown at the screen's pace, and
@@ -56,7 +90,7 @@ sound; Syphon and Spout do not) on the system default output or a chosen
 device. It plays a little behind arrival, about 60 ms, to ride out the
 network, and never more than a quarter of a second behind.
 
-What you choose is kept between launches in `airsplice-display/session.json`
+What you choose, each monitor's adjustment included, is kept between launches in `airsplice-display/session.json`
 in the platform's config folder. It is read just after the window opens;
 anything you choose before it has been read wins over it. If that file
 cannot be read, or a newer

@@ -5,10 +5,10 @@ mod displays;
 mod sources;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, ElementId, FontWeight, SharedString, Window, anchored, deferred, div, px, relative};
+use gpui::{AnyElement, ClickEvent, Context, ElementId, FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent, SharedString, Window, anchored, deferred, div, px, relative};
 
 use super::icons::Icon;
-use super::station::{Menu, Station};
+use super::station::{Menu, NudgeDown, NudgeDownFar, NudgeLeft, NudgeLeftFar, NudgeRight, NudgeRightFar, NudgeUp, NudgeUpFar, Station};
 use super::theme::Theme;
 use super::widgets::{icon, icon_button, one_line};
 use crate::source::SourceId;
@@ -283,6 +283,31 @@ impl Render for Station {
             .on_action(cx.listener(Self::open_show))
             .on_action(cx.listener(Self::save_show))
             .on_action(cx.listener(Self::save_show_as))
+            .on_action(cx.listener(|this, _: &NudgeLeft, _, cx| this.on_nudge(-1.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeRight, _, cx| this.on_nudge(1.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeUp, _, cx| this.on_nudge(0.0, -1.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeDown, _, cx| this.on_nudge(0.0, 1.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeLeftFar, _, cx| this.on_nudge(-10.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeRightFar, _, cx| this.on_nudge(10.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeUpFar, _, cx| this.on_nudge(0.0, -10.0, cx)))
+            .on_action(cx.listener(|this, _: &NudgeDownFar, _, cx| this.on_nudge(0.0, 10.0, cx)))
+            // What is held in the open adjustment's preview goes with the
+            // pointer wherever in the window it is taken.
+            // What is being typed in the open adjustment.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let ks = &event.keystroke;
+                if !(ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt) && this.typing_key(&ks.key, ks.modifiers.shift, ks.key_char.as_deref(), cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // A press anywhere else takes what was typed.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.commit_typing(cx);
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.drag(event.position, cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)))
             .size_full()
             .flex()
             .flex_col()

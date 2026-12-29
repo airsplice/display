@@ -17,6 +17,8 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_norway::{Mapping, Value};
 
+use crate::adjust::Adjust;
+
 /// The file extension.
 pub const EXTENSION: &str = airsplice_file::EXTENSION;
 /// How long a save waits for another tool that is saving the same file.
@@ -50,6 +52,9 @@ pub struct Monitor {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
     pub source: String,
+    /// How the picture is placed on it; left out when as it comes.
+    #[serde(default, skip_serializing_if = "Adjust::is_default")]
+    pub adjust: Adjust,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
 }
@@ -74,6 +79,13 @@ impl Show {
         (routes, found.iter().filter(|f| f.is_none()).count())
     }
 
+    /// How the picture is placed on each connected monitor the show
+    /// names, by the monitor's id here.
+    pub fn adjusts(&self, connected: &[(String, String)]) -> BTreeMap<String, Adjust> {
+        let found = self.found(connected);
+        self.monitors.iter().zip(&found).filter_map(|(m, id)| Some((id.clone()?, m.adjust.clone().bounded()))).collect()
+    }
+
     /// For each monitor in the show, the connected one it is: by id, else
     /// by how it is listed.
     fn found(&self, connected: &[(String, String)]) -> Vec<Option<String>> {
@@ -91,17 +103,18 @@ impl Show {
     }
 
     /// The show `routes` (monitor id to source id) make, with each
-    /// monitor as it is listed in `connected`. From `kept`, the show it
+    /// monitor as it is listed in `connected` and its picture placed as
+    /// `adjust` has it. From `kept`, the show it
     /// was opened from: its monitors not connected here, as they were, and
     /// keys this version does not know.
-    pub fn of(routes: &BTreeMap<String, String>, connected: &[(String, String)], sound: Option<String>, outputs_on: bool, kept: Option<&Show>) -> Show {
+    pub fn of(routes: &BTreeMap<String, String>, adjust: &BTreeMap<String, Adjust>, connected: &[(String, String)], sound: Option<String>, outputs_on: bool, kept: Option<&Show>) -> Show {
         let found = kept.map(|k| k.found(connected)).unwrap_or_default();
         let kept_as = |id: &str| kept.and_then(|k| k.monitors.iter().zip(&found).find(|(_, f)| f.as_deref() == Some(id)).map(|(m, _)| m.other.clone()));
         let mut monitors: Vec<Monitor> = connected
             .iter()
             .filter_map(|(id, label)| {
                 let source = routes.get(id)?;
-                Some(Monitor { display: label.clone(), id: id.clone(), source: source.clone(), other: kept_as(id).unwrap_or_default() })
+                Some(Monitor { display: label.clone(), id: id.clone(), source: source.clone(), adjust: adjust.get(id).cloned().unwrap_or_default(), other: kept_as(id).unwrap_or_default() })
             })
             .collect();
         if let Some(k) = kept {
@@ -195,9 +208,9 @@ mod tests {
     fn monitors_are_found_by_id_then_by_how_they_are_listed() {
         let show = Show {
             monitors: vec![
-                Monitor { display: "Main display".into(), id: "A".into(), source: "omt:X (Show)".into(), other: BTreeMap::new() },
-                Monitor { display: "Display 2".into(), id: "B".into(), source: "syphon:Graphics".into(), other: BTreeMap::new() },
-                Monitor { display: "Display 3".into(), id: "C".into(), source: "omt:Y".into(), other: BTreeMap::new() },
+                Monitor { display: "Main display".into(), id: "A".into(), source: "omt:X (Show)".into(), adjust: Adjust::default(), other: BTreeMap::new() },
+                Monitor { display: "Display 2".into(), id: "B".into(), source: "syphon:Graphics".into(), adjust: Adjust::default(), other: BTreeMap::new() },
+                Monitor { display: "Display 3".into(), id: "C".into(), source: "omt:Y".into(), adjust: Adjust::default(), other: BTreeMap::new() },
             ],
             ..Show::default()
         };
@@ -222,12 +235,17 @@ mod tests {
         let connected = [pair("A", "Main display"), pair("B", "Display 2")];
         let mut routes = show.routes(&connected).0;
         routes.insert("B".into(), "syphon:Graphics".into());
-        let next = Show::of(&routes, &connected, Some("omt:X (Show)".into()), false, Some(&show));
+        let mut adjust = show.adjusts(&connected);
+        assert!(adjust["A"].is_default());
+        adjust.insert("B".into(), Adjust { mirror: true, zoom: 0.9, ..Adjust::default() });
+        let next = Show::of(&routes, &adjust, &connected, Some("omt:X (Show)".into()), false, Some(&show));
         next.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("lighting:\n  version: 1\n  cues: []\n"), "the console's show stays:\n{text}");
         assert!(text.contains("display:\n  version: 1\n  outputs_on: false\n"), "{text}");
         assert!(text.contains("scale: fill") && text.contains("later: kept"), "keys this version does not know stay:\n{text}");
+        assert!(text.contains("    source: syphon:Graphics\n    adjust:\n      mirror: true\n      zoom: 0.9"), "how a picture is placed is written with its monitor, and only where it is not as it comes:\n{text}");
+        assert_eq!(text.matches("adjust:").count(), 1, "{text}");
         assert_eq!(Show::load(&path).unwrap(), next);
         // Newer, missing, and not an airsplice file.
         std::fs::write(&path, "version: 1\ndisplay:\n  version: 2\n").unwrap();
@@ -276,6 +294,8 @@ mod tests {
         let show = Show::load(&file).unwrap();
         let _ = std::fs::remove_file(&file);
         assert_eq!((show.monitors.len(), show.sound.as_deref()), (2, Some("omt:STAGE-MAC (Airsplice Player)")));
+        let turned = &show.monitors[1].adjust;
+        assert_eq!((turned.rotate.degrees(), turned.mirror, turned.zoom, turned.corners[1]), (90, true, 0.95, [-0.02, 0.01]), "the example's adjustment is read");
         assert!(show.other.is_empty() && show.monitors.iter().all(|m| m.other.is_empty()), "every key documented");
     }
 }
