@@ -54,9 +54,8 @@ the monitor itself follows at once.
 | Rotate | turns the picture clockwise by 90, 180 or 270 degrees, for a monitor on its side or a projector hung upside down |
 | Mirror | **Left to right** for rear projection, **Top to bottom** for a mirror rig |
 | Zoom, Width, Height | size: zoom both ways, width and height on top of it, each from 10% to 400% |
-| Across, Down | moves the picture, as a share of the monitor |
+| X, Y | moves the picture right and down, as a share of the monitor |
 | Corners | drag any of the four corners in the preview to pull the picture out of square, for a projector that is not square to its screen. **Square** puts the corners back |
-| Pull across, Pull down | shown while corners are chosen: how far they are pulled, as a share of the monitor |
 
 Each number is in a box between two buttons that step it. Click the box
 to type a percentage instead: Enter takes it, Tab takes it and moves to
@@ -67,8 +66,8 @@ In the preview:
 - Drag the picture to move it.
 - Drag a corner to pull it. The corner is then chosen, and lit: the arrow
   keys move it a thousandth of the monitor, and with Shift a hundredth.
-- Shift-click corners to choose several. The arrow keys, a drag of any of
-  them, and the Pull boxes then move them together.
+- Shift-click corners to choose several. The arrow keys and a drag of any
+  of them then move them together.
 - Shift-drag a corner to size the picture about its middle; Zoom follows.
 - A corner that is beyond the card keeps its handle at the card's edge.
 

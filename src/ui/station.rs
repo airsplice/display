@@ -40,92 +40,61 @@ pub enum Value {
     Zoom,
     Width,
     Height,
-    Across,
-    Down,
-    /// How far the chosen corners are pulled.
-    CornerAcross,
-    CornerDown,
+    X,
+    Y,
 }
 
 impl Value {
     /// In the order Tab goes through them.
-    pub const ALL: [Value; 7] = [Value::Zoom, Value::Width, Value::Height, Value::Across, Value::Down, Value::CornerAcross, Value::CornerDown];
+    pub const ALL: [Value; 5] = [Value::Zoom, Value::Width, Value::Height, Value::X, Value::Y];
 
     pub fn label(self) -> &'static str {
         match self {
             Value::Zoom => "Zoom",
             Value::Width => "Width",
             Value::Height => "Height",
-            Value::Across => "Across",
-            Value::Down => "Down",
-            Value::CornerAcross => "Pull across",
-            Value::CornerDown => "Pull down",
+            Value::X => "X",
+            Value::Y => "Y",
         }
-    }
-
-    pub fn of_corners(self) -> bool {
-        matches!(self, Value::CornerAcross | Value::CornerDown)
     }
 
     /// How far a click on its buttons takes it.
     pub fn step(self) -> f32 {
         match self {
             Value::Zoom | Value::Width | Value::Height => 0.01,
-            Value::Across | Value::Down => 0.005,
-            Value::CornerAcross | Value::CornerDown => NUDGE,
+            Value::X | Value::Y => 0.005,
         }
     }
 
-    /// As a fraction. For the corners: of those `chosen`, and none where
-    /// they differ or none is chosen.
-    pub fn get(self, adjust: &Adjust, chosen: [bool; 4]) -> Option<f32> {
-        let of_corners = |axis: usize| {
-            let mut pulls = adjust.corners.iter().zip(chosen).filter(|(_, chosen)| *chosen).map(|(pull, _)| pull[axis]);
-            let first = pulls.next()?;
-            pulls.all(|pull| (pull - first).abs() < 5e-5).then_some(first)
-        };
+    /// As a fraction.
+    pub fn get(self, adjust: &Adjust) -> f32 {
         match self {
-            Value::Zoom => Some(adjust.zoom),
-            Value::Width => Some(adjust.width),
-            Value::Height => Some(adjust.height),
-            Value::Across => Some(adjust.x),
-            Value::Down => Some(adjust.y),
-            Value::CornerAcross => of_corners(0),
-            Value::CornerDown => of_corners(1),
+            Value::Zoom => adjust.zoom,
+            Value::Width => adjust.width,
+            Value::Height => adjust.height,
+            Value::X => adjust.x,
+            Value::Y => adjust.y,
         }
     }
 
-    /// Set it to the fraction `to`; for the corners, on each one `chosen`.
-    pub fn set(self, adjust: &mut Adjust, chosen: [bool; 4], to: f32) {
-        let corners = |adjust: &mut Adjust, axis: usize| adjust.corners.iter_mut().zip(chosen).filter(|(_, chosen)| *chosen).for_each(|(pull, _)| pull[axis] = to);
+    /// Set it to the fraction `to`.
+    pub fn set(self, adjust: &mut Adjust, to: f32) {
         match self {
             Value::Zoom => adjust.zoom = to,
             Value::Width => adjust.width = to,
             Value::Height => adjust.height = to,
-            Value::Across => adjust.x = to,
-            Value::Down => adjust.y = to,
-            Value::CornerAcross => corners(adjust, 0),
-            Value::CornerDown => corners(adjust, 1),
+            Value::X => adjust.x = to,
+            Value::Y => adjust.y = to,
         }
     }
 
-    /// Step it `by` clicks; each chosen corner from where it is.
-    pub fn stepped(self, adjust: &mut Adjust, chosen: [bool; 4], by: f32) {
+    /// Step it `by` clicks.
+    pub fn stepped(self, adjust: &mut Adjust, by: f32) {
         // Kept to a tenth of a step, so stepping does not gather error.
         let step = f64::from(self.step());
         let grains = (10.0 / step).round();
-        let on = |v: f32| (((f64::from(v) + f64::from(by) * step) * grains).round() / grains) as f32;
-        match self {
-            Value::CornerAcross | Value::CornerDown => {
-                let axis = usize::from(self == Value::CornerDown);
-                adjust.corners.iter_mut().zip(chosen).filter(|(_, chosen)| *chosen).for_each(|(pull, _)| pull[axis] = on(pull[axis]));
-            }
-            _ => {
-                if let Some(now) = self.get(adjust, chosen) {
-                    self.set(adjust, chosen, on(now));
-                }
-            }
-        }
+        let to = (((f64::from(self.get(adjust)) + f64::from(by) * step) * grains).round() / grains) as f32;
+        self.set(adjust, to);
     }
 
     /// A fraction as its box starts with when typed in: the percentage,
@@ -136,9 +105,9 @@ impl Value {
         if text == "-0" { "0".into() } else { text.into() }
     }
 
-    /// As its box shows it; nothing for corners that differ.
-    pub fn shown(self, adjust: &Adjust, chosen: [bool; 4]) -> String {
-        self.get(adjust, chosen).map(|v| format!("{}%", Value::plain(v))).unwrap_or_default()
+    /// As its box shows it.
+    pub fn shown(self, adjust: &Adjust) -> String {
+        format!("{}%", Value::plain(self.get(adjust)))
     }
 
     /// The fraction typed, as a percentage with or without its sign, a
@@ -571,7 +540,7 @@ impl Station {
     pub fn value_shown(&self, value: Value, adjust: &Adjust) -> (String, bool, bool) {
         match &self.typing {
             Some(t) if t.value == value => (t.text.clone(), true, t.refused),
-            _ => (value.shown(adjust, self.chosen), false, false),
+            _ => (value.shown(adjust), false, false),
         }
     }
 
@@ -580,7 +549,7 @@ impl Station {
     pub fn type_into(&mut self, value: Value, cx: &mut Context<Self>) {
         self.commit_typing(cx);
         let Some(uuid) = &self.adjusting else { return };
-        let text = value.get(&self.adjust(uuid, cx), self.chosen).map(Value::plain).unwrap_or_default();
+        let text = Value::plain(value.get(&self.adjust(uuid, cx)));
         self.typing = Some(Typing { value, text, fresh: true, refused: false });
         cx.notify();
     }
@@ -599,8 +568,7 @@ impl Station {
             cx.notify();
             return false;
         };
-        let chosen = self.chosen;
-        self.adjust_with(&uuid, |adjust| typing.value.set(adjust, chosen, to), cx);
+        self.adjust_with(&uuid, |adjust| typing.value.set(adjust, to), cx);
         true
     }
 
@@ -616,7 +584,7 @@ impl Station {
             "tab" => {
                 let value = typing.value;
                 if self.commit_typing(cx) {
-                    let values: Vec<Value> = Value::ALL.into_iter().filter(|v| !v.of_corners() || self.chosen != [false; 4]).collect();
+                    let values = Value::ALL;
                     let at = values.iter().position(|v| *v == value).unwrap_or(0);
                     let next = (at + if shift { values.len() - 1 } else { 1 }) % values.len();
                     self.type_into(values[next], cx);

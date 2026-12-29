@@ -114,7 +114,7 @@ fn a_display_is_adjusted_from_its_card_and_the_output_follows(cx: &mut TestAppCo
     click(vcx, "zoom-more");
     click(vcx, "zoom-more");
     click(vcx, "height-less");
-    click(vcx, "across-more");
+    click(vcx, "x-more");
     let now = adjust(vcx);
     assert_eq!((now.fit, now.rotate.degrees(), now.mirror, now.flip), (Fit::Fill, 0, true, false));
     assert_eq!((now.zoom, now.width, now.height, now.x, now.y), (1.02, 1.0, 0.99, 0.005, 0.0));
@@ -160,19 +160,14 @@ fn a_display_is_adjusted_from_its_card_and_the_output_follows(cx: &mut TestAppCo
     assert!((dragged[0][0] - 0.05).abs() < 0.01 && (dragged[2][0] - both[2][0] - dragged[0][0]).abs() < 1e-4 && dragged[3] == both[3], "{dragged:?}");
     assert!(view.read_with(vcx, |s, _| s.chosen == [true, false, true, false]), "a drag of one chosen keeps the others chosen");
 
-    // With corners chosen their pull has boxes too. A value is typed in
-    // its box: Enter takes it, Tab takes it and moves on, and Escape
-    // leaves the box as it was.
-    click(vcx, "pull-down-value");
-    assert_eq!(view.read_with(vcx, |s, _| s.typing.as_ref().map(|t| t.text.clone())), Some(String::new()), "they differ, so the box starts empty");
-    vcx.simulate_keystrokes("- 2 . 5 enter");
-    assert!(adjust(vcx).corners[0][1] == -0.025 && adjust(vcx).corners[2][1] == -0.025 && adjust(vcx).corners[1] == dragged[1]);
     let other = vcx.debug_bounds("corner 0").unwrap().center();
     vcx.simulate_mouse_down(other, gpui::MouseButton::Left, gpui::Modifiers::shift());
     vcx.simulate_mouse_up(other, gpui::MouseButton::Left, gpui::Modifiers::shift());
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |s, _| s.chosen == [false, false, true, false]));
 
+    // A value is typed in its box: Enter takes it, Tab takes it and moves
+    // on, and Escape leaves the box as it was.
     // A corner dragged with Shift sizes the picture about its middle: as
     // far again from the middle is twice the size. Its box follows, the
     // corners stay as pulled, and it is not a click that chooses.
@@ -199,12 +194,12 @@ fn a_display_is_adjusted_from_its_card_and_the_output_follows(cx: &mut TestAppCo
     assert_eq!(adjust(vcx).height, 0.99);
     vcx.simulate_keystrokes("backspace 9 9 9 enter");
     assert_eq!(adjust(vcx).height, 4.0, "held to the most it can be");
-    click(vcx, "across-value");
+    click(vcx, "x-value");
     vcx.simulate_keystrokes("7 right escape");
     assert!(view.read_with(vcx, |s, _| s.typing.is_none() && s.chosen == [false, false, true, false] && s.adjusting.is_some()));
     assert_eq!((adjust(vcx).x, adjust(vcx).corners[2][0]), (0.005, dragged[2][0]), "Escape leaves it, and the arrows were the box's");
     // A press elsewhere takes what was typed.
-    click(vcx, "down-value");
+    click(vcx, "y-value");
     vcx.simulate_keystrokes("- 1 , 5");
     click(vcx, "mirror");
     assert_eq!((adjust(vcx).y, adjust(vcx).mirror), (-0.015, false));

@@ -19,7 +19,7 @@ use super::{chooser, menu_list};
 const PREVIEW: (f32, f32) = (318., 180.);
 const MARGIN: f32 = 22.;
 /// The width of a row's label in the adjustment.
-const LABEL: f32 = 68.;
+const LABEL: f32 = 52.;
 /// The size of a corner's handle.
 const HANDLE: f32 = 12.;
 
@@ -99,14 +99,13 @@ impl Station {
                 let uuid = uuid.to_string();
                 cx.listener(move |this: &mut Station, _: &gpui::ClickEvent, _, cx| {
                     this.commit_typing(cx);
-                    let chosen = this.chosen;
-                    this.adjust_with(&uuid, |a| value.stepped(a, chosen, by), cx);
+                    this.adjust_with(&uuid, |a| value.stepped(a, by), cx);
                 })
             };
             row(value.label())
                 .child(pill((value.label(), 0usize), "−", false).debug_selector(move || less.clone()).on_click(step(-1.0)))
                 .child(
-                    field((value.label(), 2usize), &text, "differ", typing, refused)
+                    field((value.label(), 2usize), &text, "", typing, refused)
                         .debug_selector(move || shown.clone())
                         .w(px(64.))
                         .justify_center()
@@ -144,7 +143,7 @@ impl Station {
                     .child(pill("mirror", "Left to right", adjust.mirror).debug_selector(|| "mirror".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&mirror, |a| a.mirror = !a.mirror, cx))))
                     .child(pill("flip", "Top to bottom", adjust.flip).debug_selector(|| "flip".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&flip, |a| a.flip = !a.flip, cx)))),
             )
-            .children([Value::Zoom, Value::Width, Value::Height, Value::Across, Value::Down].map(&stepper))
+            .children(Value::ALL.map(&stepper))
             .child(
                 row("Corners")
                     .child(div().flex_1().min_w_0().text_xs().text_color(Theme::text_placeholder()).child(if some_chosen { "Arrow keys move the chosen; Shift-drag a corner to size" } else { "Drag the picture or a corner. Shift-drag a corner to size; Shift-click to choose several" }))
@@ -152,8 +151,6 @@ impl Station {
                         el.child(pill("corners-square", "Square", false).debug_selector(|| "corners-square".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&pinned, |a| a.corners = Default::default(), cx))))
                     }),
             )
-            // How far the chosen corners are pulled, to type or step.
-            .when(some_chosen, |el| el.children([Value::CornerAcross, Value::CornerDown].map(&stepper)))
             .when(!adjust.is_default(), |el| {
                 el.child(div().flex().justify_end().child(pill("adjust-reset", "Reset", false).debug_selector(|| "adjust-reset".into()).on_click(cx.listener(move |this, _, _, cx| this.adjust_with(&reset, |a| *a = Adjust::default(), cx)))))
             })
