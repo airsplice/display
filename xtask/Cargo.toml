@@ -7,4 +7,4 @@ publish = false
 [dependencies]
 # Draws the icons from assets/icon.svg and packages a release; shared by the
 # Airsplice tools in airsplice-common.
-airsplice-package = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
+airsplice-package = { git = "https://github.com/airsplice/common", branch = "warped-pictures" }

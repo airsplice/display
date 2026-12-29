@@ -60,6 +60,17 @@ frees the textures of planes no longer drawn by itself. The
 controls' previews take a picture at most every 100 ms and free theirs the
 same way, including those of sources no longer in use.
 
+A monitor's adjustment (`src/adjust.rs`) changes only where the picture is
+drawn, never the picture: nothing is resampled or copied for it. It comes
+to four points, where the picture's corners land on the monitor, and from
+those a projective map from a point of the window back to a point of the
+picture (`Adjust::warp`). `src/ui/picture.rs` hands that map to the patched
+GPUI (`Window::paint_image_warped`, `paint_yuv_warped`), whose shaders find
+the picture's point for each pixel on the GPU. A picture placed as it
+comes takes the path it always did. The card's preview draws through the
+same code in a box of the monitor's shape, so it shows what the monitor
+shows.
+
 ## The engine and the UI
 
 `Engine` (`src/engine.rs`) is a GPUI model (`Entity<Engine>`) that holds
@@ -99,6 +110,7 @@ the covering of a whole screen by an output window on macOS.
 | `src/engine/tests.rs` | the engine's tests |
 | `src/ui/station.rs` | the controls' view over the engine; output windows and previews |
 | `src/ui/picture.rs` | drawing a picture, image or planes, and freeing it |
+| `src/adjust.rs` | how a monitor's picture is placed on it, and the four corners that comes to |
 | `src/ui/output.rs` | output windows |
 | `src/ui/view/` | rendering |
 | `src/ui/tests.rs` | the window's tests |
