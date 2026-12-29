@@ -139,6 +139,18 @@ fn a_display_is_adjusted_from_its_card_and_the_output_follows(cx: &mut TestAppCo
     let nudged = adjust(vcx).corners[2];
     assert!((nudged[0] - (pulled[0] + 0.001 - 0.01)).abs() < 1e-5 && (nudged[1] - (pulled[1] + 0.002)).abs() < 1e-5, "{nudged:?}");
 
+    // A press a little off a handle still takes the corner, not the
+    // picture under it.
+    let (near, was) = (vcx.debug_bounds("corner 1").unwrap().center() + gpui::point(gpui::px(-13.), gpui::px(13.)), adjust(vcx));
+    vcx.simulate_mouse_down(near, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(near, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(view.read_with(vcx, |s, _| s.chosen == [false, true, false, false]) && adjust(vcx) == was);
+    let back = vcx.debug_bounds("corner 2").unwrap().center();
+    vcx.simulate_mouse_down(back, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(back, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.run_until_parked();
+
     // Shift-click adds a corner to those chosen: the keys, and a drag of
     // either, then move them together. Shift-click again lets it go.
     let (other, before) = (vcx.debug_bounds("corner 0").unwrap().center(), adjust(vcx).corners);

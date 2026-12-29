@@ -22,6 +22,8 @@ const MARGIN: f32 = 22.;
 const LABEL: f32 = 52.;
 /// The size of a corner's handle.
 const HANDLE: f32 = 12.;
+/// The size of the square round a handle that takes hold of it.
+const REACH: f32 = 32.;
 
 /// The largest box of the display's shape that fits `room`.
 fn display_box(pixels: (f32, f32), room: (f32, f32)) -> (f32, f32) {
@@ -48,23 +50,27 @@ impl Station {
             adjust.frame(size, (width, height)).into_iter().enumerate().map(|(corner, [x, y])| {
                 let (x, y) = (x - HANDLE / 2.0, y - HANDLE / 2.0);
                 let chosen = self.chosen[corner];
+                // The handle is drawn small, and taken hold of anywhere in
+                // a larger square round it, so that a near miss does not
+                // take the picture instead.
+                let reach = (REACH - HANDLE) / 2.0;
                 div()
                     .id(("corner", corner))
                     .debug_selector(move || format!("corner {corner}"))
                     .absolute()
-                    .left(px(x.clamp(-margin, width + margin - HANDLE)))
-                    .top(px(y.clamp(-margin, height + margin - HANDLE)))
-                    .size(px(HANDLE))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(0x000000))
-                    .bg(if chosen { Theme::accent() } else { Theme::text() })
+                    .left(px(x.clamp(-margin, width + margin - HANDLE) - reach))
+                    .top(px(y.clamp(-margin, height + margin - HANDLE) - reach))
+                    .size(px(REACH))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         // Not also a hold of the picture under it.
                         cx.stop_propagation();
                         this.grab_corner(corner, event.modifiers.shift, event.position, cx);
                     }))
+                    .child(div().size(px(HANDLE)).rounded_full().border_1().border_color(rgb(0x000000)).bg(if chosen { Theme::accent() } else { Theme::text() }))
             })
         });
         let preview = self.preview.clone();
